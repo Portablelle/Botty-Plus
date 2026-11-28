@@ -1,2 +1,2 @@
-Botty+ 2.0.4
+Botty+ 2.0.5
 rTorrent download engine
