@@ -134,6 +134,13 @@ void runTests(bool external){
  size_t sectors=0,modes=0;for(size_t at=profiles.find("sector_size = 65536");at!=std::string::npos;at=profiles.find("sector_size = 65536",at+1))++sectors;
  for(size_t at=profiles.find("mount_mode = ro");at!=std::string::npos;at=profiles.find("mount_mode = ro",at+1))++modes;
  assert(sectors==2&&modes==2);
+ // Headers with padding or a trailing comment name the same section upstream.
+ std::ofstream(shadow/"profiles.ini")<<"[config]\nversion = 2\n\n[image:PPSA55555.ffpfsc]\nsector_size = 65536\n\n[ IMAGE:PPSA55555.ffpfsc ] ; old\nsector_size = 512\n\n[image:PPSA55555.exfat] # keep\nmount_mode = rw\n";
+ library.configureCompressedImage("PPSA55555");profiles=readText(shadow/"profiles.ini");
+ assert(!contains(profiles,"= 512")&&!contains(profiles,"mount_mode = rw")&&contains(profiles,"[ IMAGE:PPSA55555.ffpfsc ] ; old\nsector_size = 65536\n")&&contains(profiles,"[image:PPSA55555.exfat] # keep\nmount_mode = ro\n"));
+ assert(profiles.find("[image:PPSA55555.ffpfsc]")==profiles.rfind("[image:PPSA55555.ffpfsc]")); // No extra section was appended.
+ std::ofstream(shadow/"config.ini")<<"[ config ] # main\nversion = 2\n";fs::remove(shadow/"profiles.ini");
+ library.configureCompressedImage("PPSA66666");assert(contains(readText(shadow/"profiles.ini"),"[image:PPSA66666.exfat]\nmount_mode = ro\n"));
  // A version key outside [config] is not the format marker, so the legacy files are used.
  std::ofstream(shadow/"config.ini")<<"[scan]\nversion = 2\n";fs::remove(shadow/"profiles.ini");
  library.configureCompressedImage("PPSA44444");assert(!fs::exists(shadow/"profiles.ini")&&contains(readText(shadow/"config.ini"),"image_ro=PPSA44444.exfat"));
