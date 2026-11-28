@@ -4,6 +4,7 @@
 #include "httplib.h"
 #include "notification.hpp"
 #include <fstream>
+#include <vector>
 #include <sstream>
 #include <cstring>
 #include <map>
@@ -46,7 +47,73 @@ class CompressionLibrary {
     size_t off=0;while(off<text.size()){auto n=write(fd,text.data()+off,text.size()-off);if(n<=0){close(fd);throw std::runtime_error("Cannot write compression mount settings");}off+=size_t(n);}int rc=fsync(fd);close(fd);if(rc||rename(tmp.c_str(),p.c_str()))throw std::runtime_error("Cannot publish compression mount settings");
   }
   void appendLine(const fs::path& p,const std::string& line) {auto text=fs::exists(p)?readText(p):"";std::istringstream in(text);std::string row;while(std::getline(in,row))if(row==line)return;replaceText(p,text+"\n"+line+"\n");}
+  static std::string trimmed(const std::string& value) {const auto begin=value.find_first_not_of(" \t\r"),end=value.find_last_not_of(" \t\r");return begin==std::string::npos?std::string():value.substr(begin,end-begin+1);}
+  static std::string lowered(std::string value) {for(auto& c:value)c=char(std::tolower(static_cast<unsigned char>(c)));return value;}
+  // Read a value the way ShadowMountPlus does: quoted values keep their text, unquoted ones end at # or ;.
+  static std::string iniValue(std::string value) {
+    value=trimmed(value);
+    if(!value.empty()&&value[0]=='"'){
+      std::string out;
+      for(size_t i=1;i<value.size();++i){
+        if(value[i]=='\\'&&i+1<value.size()){out+=value[++i];continue;}
+        if(value[i]=='"')return out;
+        out+=value[i];
+      }
+      return value;
+    }
+    const auto cut=value.find_first_of("#;");
+    return trimmed(cut==std::string::npos?value:value.substr(0,cut));
+  }
+  // ShadowMountPlus 1.7beta12 and later keep image settings in profiles.ini; their config.ini has [config] version = 2.
+  static bool configV2(const fs::path& config) {
+    if(!fs::is_regular_file(config))return false;
+    std::istringstream in(readText(config));std::string row,section;
+    while(std::getline(in,row)){
+      row=trimmed(row);if(row.empty()||row[0]=='#'||row[0]==';')continue;
+      if(row[0]=='['){const auto close=row.find(']');section=close==std::string::npos?std::string():lowered(trimmed(row.substr(1,close-1)));continue;}
+      const auto equals=row.find('=');if(equals==std::string::npos||section!="config"||lowered(trimmed(row.substr(0,equals)))!="version")continue;
+      return iniValue(row.substr(equals+1))=="2";
+    }
+    return false;
+  }
+  // Set one key in every matching profiles.ini section (the last duplicate wins upstream), keeping all other lines.
+  static void setProfile(const fs::path& path,const std::string& section,const std::string& key,const std::string& value) {
+    std::vector<std::string> rows;std::string row;
+    if(fs::exists(path)){std::istringstream in(readText(path));while(std::getline(in,row))rows.push_back(row);}
+    if(rows.empty())rows={"[config]","version = 2"};
+    const auto header="["+lowered(section)+"]",entry=key+" = "+value;
+    bool found=false;
+    for(size_t i=0;i<rows.size();++i){
+      const auto line=trimmed(rows[i]);
+      if(line.empty()||line[0]!='['||lowered(line)!=header)continue;
+      found=true;
+      size_t end=i+1;
+      while(end<rows.size()){const auto next=trimmed(rows[end]);if(!next.empty()&&next[0]=='[')break;++end;}
+      size_t last=i;bool replaced=false;
+      for(size_t j=i+1;j<end;++j){
+        const auto body=trimmed(rows[j]);if(body.empty()||body[0]=='#'||body[0]==';')continue;
+        last=j;const auto equals=body.find('=');
+        if(equals!=std::string::npos&&lowered(trimmed(body.substr(0,equals)))==lowered(key)){rows[j]=entry;replaced=true;}
+      }
+      if(!replaced){rows.insert(rows.begin()+std::ptrdiff_t(last)+1,entry);++end;}
+      i=end-1;
+    }
+    if(!found){if(!trimmed(rows.back()).empty())rows.push_back("");rows.push_back("["+section+"]");rows.push_back(entry);}
+    std::string text;for(const auto& line:rows)text+=line+"\n";
+    replaceText(path,text);
+  }
 public:
+  // Compressed games need a read-only exFAT mount and 64 KiB sectors. Older ShadowMount builds read legacy
+  // config.ini/autotune.ini lines; 1.7beta12+ migrates those files and only reads profiles.ini.
+  void configureCompressedImage(const std::string& title) {
+    if(configV2(shadow_/"config.ini")){
+      setProfile(shadow_/"profiles.ini","image:"+title+".exfat","mount_mode","ro");
+      setProfile(shadow_/"profiles.ini","image:"+title+".ffpfsc","sector_size","65536");
+      return;
+    }
+    appendLine(shadow_/"config.ini","image_ro="+title+".exfat");
+    appendLine(shadow_/"autotune.ini","image_sector="+title+".ffpfsc:65536");
+  }
   explicit CompressionLibrary(const Paths& p,int port=10101,fs::path shadow="/data/shadowmount",fs::path apps="/user/app",fs::path runtime="/system_ex/app",const Paths* source=nullptr) : paths_(p),source_(source?*source:p),shadow_(std::move(shadow)),apps_(std::move(apps)),runtime_(std::move(runtime)),port_(port) {}
   json api(const std::string& route,const json& data) {
     httplib::Client client("127.0.0.1",port_);client.set_connection_timeout(1);client.set_read_timeout(30);client.set_write_timeout(5);
@@ -71,8 +138,7 @@ public:
     rec["status"]="activating";save(); // Crash journal precedes every source mutation.
     fs::rename(source,original);
     fs::remove(apps_/title/"mount.lnk");fs::remove(apps_/title/"mount_img.lnk");
-    appendLine(shadow_/"config.ini","image_ro="+title+".exfat");
-    appendLine(shadow_/"autotune.ini","image_sector="+title+".ffpfsc:65536");
+    configureCompressedImage(title);
     api("manual/add",{{"path",image.string()}});
     bool found=false;
     for(int attempt=0;attempt<60;++attempt){

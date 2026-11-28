@@ -102,6 +102,41 @@ void runTests(bool external){
  library.removeOriginal(rec,save,{});assert(!fs::exists(original)&&!rec["verified"].get<bool>()&&fs::exists(image));
  rec["verified"]=true; // Separate compressed-game deletion contract below.
  library.removeGame(rec,save);assert(!fs::exists(original)&&!fs::exists(image)&&readText(outside)=="save data");
+ // Older ShadowMount builds read the legacy files written by every activation above.
+ auto contains=[](const std::string& text,const std::string& part){return text.find(part)!=std::string::npos;};
+ assert(contains(readText(shadow/"config.ini"),"image_ro=PPSA12345.exfat")&&contains(readText(shadow/"autotune.ini"),"image_sector=PPSA12345.ffpfsc:65536")&&!fs::exists(shadow/"profiles.ini"));
+ // ShadowMount 1.7beta12+ (config.ini version = 2) only reads profiles.ini, so legacy files stay untouched.
+ const auto legacyTune=readText(shadow/"autotune.ini");
+ std::ofstream(shadow/"config.ini")<<"[config]\nversion = 2\n\n[scan]\npath = /data/homebrew\n";
+ const auto v2Config=readText(shadow/"config.ini");
+ const std::string existing="[config]\nversion = 2\n\n# keep me\n[game:PPSA13197]\nfakelib = emulators\n\n[image:PPSA12345.EXFAT]\nsector_size = 512\nmount_mode = rw\n\n[image:Other.exfat]\nmount_mode = ro\n";
+ std::ofstream(shadow/"profiles.ini")<<existing;
+ library.configureCompressedImage("PPSA12345");
+ auto profiles=readText(shadow/"profiles.ini");
+ assert(contains(profiles,"# keep me\n[game:PPSA13197]\nfakelib = emulators\n")&&contains(profiles,"[image:Other.exfat]\nmount_mode = ro\n"));
+ assert(contains(profiles,"mount_mode = ro\n\n[image:Other.exfat]")&&!contains(profiles,"mount_mode = rw")&&contains(profiles,"sector_size = 512"));
+ assert(contains(profiles,"[image:PPSA12345.ffpfsc]\nsector_size = 65536\n"));
+ library.configureCompressedImage("PPSA12345");assert(readText(shadow/"profiles.ini")==profiles); // Idempotent.
+ assert(readText(shadow/"config.ini")==v2Config);
+ // A missing profiles.ini is created with the version marker; legacy files are never extended in v2 mode.
+ fs::remove(shadow/"profiles.ini");library.configureCompressedImage("PPSA54321");
+ assert(readText(shadow/"profiles.ini")=="[config]\nversion = 2\n\n[image:PPSA54321.exfat]\nmount_mode = ro\n\n[image:PPSA54321.ffpfsc]\nsector_size = 65536\n");
+ assert(readText(shadow/"config.ini")==v2Config&&(!fs::exists(shadow/"autotune.ini")||readText(shadow/"autotune.ini")==legacyTune));
+ // Inline comments and quotes on the version marker do not hide a v2 configuration.
+ for(const char* marker:{"version = 2 # configuration format","version = 2 ; format","version = \"2\"  # quoted"}){
+  std::ofstream(shadow/"config.ini")<<"[CONFIG]\n"<<marker<<"\n";fs::remove(shadow/"profiles.ini");
+  library.configureCompressedImage("PPSA22222");assert(contains(readText(shadow/"profiles.ini"),"[image:PPSA22222.ffpfsc]\nsector_size = 65536\n"));
+ }
+ // Duplicate sections: the last value wins upstream, so every occurrence is updated.
+ std::ofstream(shadow/"profiles.ini")<<"[config]\nversion = 2\n\n[image:PPSA33333.ffpfsc]\nsector_size = 512\n\n[image:PPSA33333.ffpfsc]\nsector_size = 4096\n\n[image:PPSA33333.exfat]\n\n[image:PPSA33333.exfat]\nmount_mode = rw\n";
+ library.configureCompressedImage("PPSA33333");profiles=readText(shadow/"profiles.ini");
+ assert(!contains(profiles,"= 512")&&!contains(profiles,"= 4096")&&!contains(profiles,"mount_mode = rw"));
+ size_t sectors=0,modes=0;for(size_t at=profiles.find("sector_size = 65536");at!=std::string::npos;at=profiles.find("sector_size = 65536",at+1))++sectors;
+ for(size_t at=profiles.find("mount_mode = ro");at!=std::string::npos;at=profiles.find("mount_mode = ro",at+1))++modes;
+ assert(sectors==2&&modes==2);
+ // A version key outside [config] is not the format marker, so the legacy files are used.
+ std::ofstream(shadow/"config.ini")<<"[scan]\nversion = 2\n";fs::remove(shadow/"profiles.ini");
+ library.configureCompressedImage("PPSA44444");assert(!fs::exists(shadow/"profiles.ini")&&contains(readText(shadow/"config.ini"),"image_ro=PPSA44444.exfat"));
  server.stop();thread.join();deleteGameDirectory(root.parent_path(),root.filename());
 }
 

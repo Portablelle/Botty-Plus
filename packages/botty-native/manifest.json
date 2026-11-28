@@ -2,8 +2,8 @@
   "schema": 1,
   "app": "Botty+",
   "titleId": "PPSA99071",
-  "version": "02.000.004",
-  "releaseVersion": "2.0.4",
+  "version": "02.000.005",
+  "releaseVersion": "2.0.5",
   "milestone": 4,
   "hardwareValidated": false,
   "registrationVerified": false,
@@ -24,7 +24,7 @@
     {
       "path": "assets/build.txt",
       "size": 38,
-      "sha256": "0ef9c1afbde2a0abafeab68fe6196fc7847255218c9f2415bd31ff19e97ce044"
+      "sha256": "9ff9adca8ef2e45fa79c5c22e5eac47273ef355018488eaaa3c0d5eb75933e6e"
     },
     {
       "path": "assets/courier.rgba",
@@ -54,7 +54,7 @@
     {
       "path": "eboot.bin",
       "size": 33262524,
-      "sha256": "e9a8106ce367e167001a3989893a762eed9c29465ebe276772f0f5fdf6bf6ab7"
+      "sha256": "a74a9ed0407634b66f1036e4066cc163a1472f83faf5d7d06214d3dd86457848"
     },
     {
       "path": "emulation/botty-engine.json",
@@ -484,7 +484,7 @@
     {
       "path": "sce_sys/param.json",
       "size": 903,
-      "sha256": "cccccbef7827254b3233e88e4eb11bb90c8afc580e62e3a93f1808ee30b7ee0d"
+      "sha256": "543fcdf194ccbdb6daf570da67a126ea36fe7e4b9473fc07487f345930e52562"
     },
     {
       "path": "sce_sys/pic0.dds",
