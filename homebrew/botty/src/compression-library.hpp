@@ -49,43 +49,56 @@ class CompressionLibrary {
   void appendLine(const fs::path& p,const std::string& line) {auto text=fs::exists(p)?readText(p):"";std::istringstream in(text);std::string row;while(std::getline(in,row))if(row==line)return;replaceText(p,text+"\n"+line+"\n");}
   static std::string trimmed(const std::string& value) {const auto begin=value.find_first_not_of(" \t\r"),end=value.find_last_not_of(" \t\r");return begin==std::string::npos?std::string():value.substr(begin,end-begin+1);}
   static std::string lowered(std::string value) {for(auto& c:value)c=char(std::tolower(static_cast<unsigned char>(c)));return value;}
-  // ShadowMountPlus 1.7beta12 and later keep image settings in profiles.ini; their config.ini starts with version = 2.
+  // Read a value the way ShadowMountPlus does: quoted values keep their text, unquoted ones end at # or ;.
+  static std::string iniValue(std::string value) {
+    value=trimmed(value);
+    if(!value.empty()&&value[0]=='"'){
+      std::string out;
+      for(size_t i=1;i<value.size();++i){
+        if(value[i]=='\\'&&i+1<value.size()){out+=value[++i];continue;}
+        if(value[i]=='"')return out;
+        out+=value[i];
+      }
+      return value;
+    }
+    const auto cut=value.find_first_of("#;");
+    return trimmed(cut==std::string::npos?value:value.substr(0,cut));
+  }
+  // ShadowMountPlus 1.7beta12 and later keep image settings in profiles.ini; their config.ini has [config] version = 2.
   static bool configV2(const fs::path& config) {
     if(!fs::is_regular_file(config))return false;
-    std::istringstream in(readText(config));std::string row;
+    std::istringstream in(readText(config));std::string row,section;
     while(std::getline(in,row)){
       row=trimmed(row);if(row.empty()||row[0]=='#'||row[0]==';')continue;
-      const auto equals=row.find('=');if(equals==std::string::npos||lowered(trimmed(row.substr(0,equals)))!="version")continue;
-      auto value=trimmed(row.substr(equals+1));if(value.size()>1&&value.front()=='"'&&value.back()=='"')value=value.substr(1,value.size()-2);
-      return value=="2";
+      if(row[0]=='['){const auto close=row.find(']');section=close==std::string::npos?std::string():lowered(trimmed(row.substr(1,close-1)));continue;}
+      const auto equals=row.find('=');if(equals==std::string::npos||section!="config"||lowered(trimmed(row.substr(0,equals)))!="version")continue;
+      return iniValue(row.substr(equals+1))=="2";
     }
     return false;
   }
-  // Set one key in a profiles.ini section, keeping every other line, comment and section as found.
+  // Set one key in every matching profiles.ini section (the last duplicate wins upstream), keeping all other lines.
   static void setProfile(const fs::path& path,const std::string& section,const std::string& key,const std::string& value) {
     std::vector<std::string> rows;std::string row;
     if(fs::exists(path)){std::istringstream in(readText(path));while(std::getline(in,row))rows.push_back(row);}
     if(rows.empty())rows={"[config]","version = 2"};
-    const auto header="["+lowered(section)+"]";
-    size_t begin=rows.size(),end=rows.size();
+    const auto header="["+lowered(section)+"]",entry=key+" = "+value;
+    bool found=false;
     for(size_t i=0;i<rows.size();++i){
       const auto line=trimmed(rows[i]);
-      if(!line.empty()&&line[0]=='['){
-        if(begin<rows.size()){end=i;break;}
-        if(lowered(line)==header)begin=i;
+      if(line.empty()||line[0]!='['||lowered(line)!=header)continue;
+      found=true;
+      size_t end=i+1;
+      while(end<rows.size()){const auto next=trimmed(rows[end]);if(!next.empty()&&next[0]=='[')break;++end;}
+      size_t last=i;bool replaced=false;
+      for(size_t j=i+1;j<end;++j){
+        const auto body=trimmed(rows[j]);if(body.empty()||body[0]=='#'||body[0]==';')continue;
+        last=j;const auto equals=body.find('=');
+        if(equals!=std::string::npos&&lowered(trimmed(body.substr(0,equals)))==lowered(key)){rows[j]=entry;replaced=true;}
       }
+      if(!replaced){rows.insert(rows.begin()+std::ptrdiff_t(last)+1,entry);++end;}
+      i=end-1;
     }
-    const auto entry=key+" = "+value;
-    if(begin==rows.size()){if(!trimmed(rows.back()).empty())rows.push_back("");rows.push_back("["+section+"]");rows.push_back(entry);}
-    else{
-      size_t last=begin;bool replaced=false;
-      for(size_t i=begin+1;i<end;++i){
-        const auto line=trimmed(rows[i]);if(line.empty()||line[0]=='#'||line[0]==';')continue;
-        last=i;const auto equals=line.find('=');
-        if(equals!=std::string::npos&&lowered(trimmed(line.substr(0,equals)))==lowered(key)){rows[i]=entry;replaced=true;}
-      }
-      if(!replaced)rows.insert(rows.begin()+std::ptrdiff_t(last)+1,entry);
-    }
+    if(!found){if(!trimmed(rows.back()).empty())rows.push_back("");rows.push_back("["+section+"]");rows.push_back(entry);}
     std::string text;for(const auto& line:rows)text+=line+"\n";
     replaceText(path,text);
   }

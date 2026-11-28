@@ -8,8 +8,8 @@
   "files": [
     {
       "path": "botty-manager.elf",
-      "size": 16535664,
-      "sha256": "6e04ec4a1af1f442c6c54ceb4b8bf86f1ba4bd55922e5a7949e678143c521835"
+      "size": 16535840,
+      "sha256": "84670b2b2913e2a1408389e00907a8674f191ec1407aff5a3ffa5e89af1b9c5e"
     },
     {
       "path": "icon0.png",
