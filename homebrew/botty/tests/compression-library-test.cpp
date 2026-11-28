@@ -102,6 +102,26 @@ void runTests(bool external){
  library.removeOriginal(rec,save,{});assert(!fs::exists(original)&&!rec["verified"].get<bool>()&&fs::exists(image));
  rec["verified"]=true; // Separate compressed-game deletion contract below.
  library.removeGame(rec,save);assert(!fs::exists(original)&&!fs::exists(image)&&readText(outside)=="save data");
+ // Older ShadowMount builds read the legacy files written by every activation above.
+ auto contains=[](const std::string& text,const std::string& part){return text.find(part)!=std::string::npos;};
+ assert(contains(readText(shadow/"config.ini"),"image_ro=PPSA12345.exfat")&&contains(readText(shadow/"autotune.ini"),"image_sector=PPSA12345.ffpfsc:65536")&&!fs::exists(shadow/"profiles.ini"));
+ // ShadowMount 1.7beta12+ (config.ini version = 2) only reads profiles.ini, so legacy files stay untouched.
+ const auto legacyConfig=readText(shadow/"config.ini"),legacyTune=readText(shadow/"autotune.ini");
+ std::ofstream(shadow/"config.ini")<<"[config]\nversion = 2\n\n[scan]\npath = /data/homebrew\n";
+ const auto v2Config=readText(shadow/"config.ini");
+ const std::string existing="[config]\nversion = 2\n\n# keep me\n[game:PPSA13197]\nfakelib = emulators\n\n[image:PPSA12345.EXFAT]\nsector_size = 512\nmount_mode = rw\n\n[image:Other.exfat]\nmount_mode = ro\n";
+ std::ofstream(shadow/"profiles.ini")<<existing;
+ library.configureCompressedImage("PPSA12345");
+ auto profiles=readText(shadow/"profiles.ini");
+ assert(contains(profiles,"# keep me\n[game:PPSA13197]\nfakelib = emulators\n")&&contains(profiles,"[image:Other.exfat]\nmount_mode = ro\n"));
+ assert(contains(profiles,"mount_mode = ro\n\n[image:Other.exfat]")&&!contains(profiles,"mount_mode = rw")&&contains(profiles,"sector_size = 512"));
+ assert(contains(profiles,"[image:PPSA12345.ffpfsc]\nsector_size = 65536\n"));
+ library.configureCompressedImage("PPSA12345");assert(readText(shadow/"profiles.ini")==profiles); // Idempotent.
+ assert(readText(shadow/"config.ini")==v2Config);
+ // A missing profiles.ini is created with the version marker; legacy files are never extended in v2 mode.
+ fs::remove(shadow/"profiles.ini");library.configureCompressedImage("PPSA54321");
+ assert(readText(shadow/"profiles.ini")=="[config]\nversion = 2\n\n[image:PPSA54321.exfat]\nmount_mode = ro\n\n[image:PPSA54321.ffpfsc]\nsector_size = 65536\n");
+ assert(!fs::exists(shadow/"autotune.ini")||readText(shadow/"autotune.ini")==legacyTune);(void)legacyConfig;
  server.stop();thread.join();deleteGameDirectory(root.parent_path(),root.filename());
 }
 
