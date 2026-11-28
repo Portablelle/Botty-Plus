@@ -49,6 +49,15 @@ class CompressionLibrary {
   void appendLine(const fs::path& p,const std::string& line) {auto text=fs::exists(p)?readText(p):"";std::istringstream in(text);std::string row;while(std::getline(in,row))if(row==line)return;replaceText(p,text+"\n"+line+"\n");}
   static std::string trimmed(const std::string& value) {const auto begin=value.find_first_not_of(" \t\r"),end=value.find_last_not_of(" \t\r");return begin==std::string::npos?std::string():value.substr(begin,end-begin+1);}
   static std::string lowered(std::string value) {for(auto& c:value)c=char(std::tolower(static_cast<unsigned char>(c)));return value;}
+  // Section header as upstream reads it: spaces inside the brackets are trimmed and only a # or ; comment may follow ].
+  static bool sectionName(const std::string& line,std::string& name) {
+    const auto text=trimmed(line);if(text.empty()||text[0]!='[')return false;
+    for(auto end=text.find(']');end!=std::string::npos;end=text.find(']',end+1)){
+      const auto tail=trimmed(text.substr(end+1));
+      if(tail.empty()||tail[0]=='#'||tail[0]==';'){name=lowered(trimmed(text.substr(1,end-1)));return true;}
+    }
+    return false;
+  }
   // Read a value the way ShadowMountPlus does: quoted values keep their text, unquoted ones end at # or ;.
   static std::string iniValue(std::string value) {
     value=trimmed(value);
@@ -70,7 +79,7 @@ class CompressionLibrary {
     std::istringstream in(readText(config));std::string row,section;
     while(std::getline(in,row)){
       row=trimmed(row);if(row.empty()||row[0]=='#'||row[0]==';')continue;
-      if(row[0]=='['){const auto close=row.find(']');section=close==std::string::npos?std::string():lowered(trimmed(row.substr(1,close-1)));continue;}
+      if(row[0]=='['){std::string name;section=sectionName(row,name)?name:std::string();continue;}
       const auto equals=row.find('=');if(equals==std::string::npos||section!="config"||lowered(trimmed(row.substr(0,equals)))!="version")continue;
       return iniValue(row.substr(equals+1))=="2";
     }
@@ -81,11 +90,11 @@ class CompressionLibrary {
     std::vector<std::string> rows;std::string row;
     if(fs::exists(path)){std::istringstream in(readText(path));while(std::getline(in,row))rows.push_back(row);}
     if(rows.empty())rows={"[config]","version = 2"};
-    const auto header="["+lowered(section)+"]",entry=key+" = "+value;
+    const auto wanted=lowered(section),entry=key+" = "+value;
     bool found=false;
     for(size_t i=0;i<rows.size();++i){
-      const auto line=trimmed(rows[i]);
-      if(line.empty()||line[0]!='['||lowered(line)!=header)continue;
+      std::string name;
+      if(!sectionName(rows[i],name)||name!=wanted)continue;
       found=true;
       size_t end=i+1;
       while(end<rows.size()){const auto next=trimmed(rows[end]);if(!next.empty()&&next[0]=='[')break;++end;}
