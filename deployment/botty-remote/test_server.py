@@ -345,6 +345,19 @@ class BridgeTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 b.prepare(h, 'game.FPKG')
 
+    def test_keep_packages_recognizes_fpkg_in_archive_members(self):
+        b = bridge.Bridge.__new__(bridge.Bridge)
+        h = 'c' * 40
+        b.owned = {h: dict(root='/fixture', keepPackages=True)}
+        torrent = dict(name='Game PS5', save_path='/fixture', state='uploading', dlspeed=0, upspeed=0, num_seeds=0, num_leechs=0)
+        for name, kept in (('Game.FPKG.part01.rar', True), ('Game.ffpkg', False), ('Game.fpKGames.rar', False)):
+            with self.subTest(name=name):
+                b.info = lambda _: (torrent, [dict(name=name, size=3, progress=1, index=0)], True)
+                state = b.snapshot(h)
+                self.assertTrue(state['complete'])
+                self.assertEqual(state.get('packageKept', False), kept)
+                self.assertEqual(state['files'][0]['name'], name)
+
     def test_readding_owned_package_applies_new_mode(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

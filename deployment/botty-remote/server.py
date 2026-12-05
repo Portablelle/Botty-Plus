@@ -111,6 +111,11 @@ def open_member(root, name):
     finally:
         os.close(fd)
 
+def package_hint(name):
+    name = name.lower()
+    return name.endswith(('.pkg', '.fpkg')) or re.search(r'(?<![a-z0-9])fpkg(?![a-z0-9])', name) is not None
+
+
 def compatibility(name, files, root=None, complete=False):
     names = [str(relative(f['name'])) for f in files]
     archives = [n for n in names if n.lower().endswith('.rar') and
@@ -261,9 +266,7 @@ class Bridge:
             raise ValueError('Pending add does not match the Botty category')
         record = self.owned[hash] if require_owned else {}
         package_kept = (record.get('rawDownload') or record.get('keepPackages')) and (
-            t['name'].lower().endswith(('.pkg', '.fpkg'))
-            or re.search(r'(?<![a-z0-9])fpkg(?![a-z0-9])', t['name'].lower())
-            or any(f['name'].lower().endswith(('.pkg', '.fpkg')) for f in files))
+            package_hint(t['name']) or any(package_hint(f['name']) for f in files))
         raw_download = record.get('rawDownload') or package_kept
         if require_owned and not raw_download and not self.owned[hash].get('package'):
             unpacked = [f for f in files if not f['name'].lower().endswith(('.pkg', '.fpkg'))]
