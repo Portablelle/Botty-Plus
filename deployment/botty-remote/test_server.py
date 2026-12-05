@@ -48,6 +48,7 @@ class BridgeTests(unittest.TestCase):
 
     def test_lost_add_response_recovered_without_adopting_foreign_destination(self):
         b = bridge.Bridge.__new__(bridge.Bridge); b.c = {'downloads': '/safe/downloads'}; b.owned = {}; b.save = lambda: None
+        b.file_cache = {}
         rows = []
         h = 'a' * 40
         def qb(route, fields=None):
@@ -343,6 +344,42 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(b.file_member(h, '1', 'game.FPKG', 3)[1], state['files'][1])
             with self.assertRaises(ValueError):
                 b.prepare(h, 'game.FPKG')
+
+    def test_readding_owned_package_applies_new_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            package = root / 'game.FPKG'
+            package.write_bytes(b'pkg')
+            h = 'c' * 40
+            b = bridge.Bridge.__new__(bridge.Bridge)
+            b.owned = {h: dict(root=str(root), created=True, automatic=True)}
+            b.file_cache = {}
+            saved = []
+            b.save = lambda: saved.append(dict(b.owned[h]))
+            t = dict(name='Game PS5', save_path=str(root), state='uploading', dlspeed=0, upspeed=0, num_seeds=0, num_leechs=0)
+            b.info = lambda _: (t, [dict(name=package.name, size=3, progress=1, index=0)], True)
+            b.qb = lambda route: json.dumps([t]).encode()
+            class Converter:
+                def poll(self, hash_, source):
+                    return dict(status='ready', titleId='PPSA12345', outputIdentity={'size': 10})
+            b.forge = Converter()
+            body = dict(hash=h, filename='magnet:?xt=urn:btih:' + h, platform='ps5')
+
+            self.assertTrue(b.snapshot(h)['converted'])
+            for mode in (dict(automatic=False, keepPackages=True), dict(automatic=False, rawDownload=True)):
+                kept = b.add(dict(body, **mode))
+                self.assertTrue(kept['packageKept'])
+                self.assertEqual(b.file_member(h, '0', package.name, 3)[1]['name'], package.name)
+                self.assertEqual(saved[-1], b.owned[h])
+                converted = b.add(dict(body, automatic=True))
+                self.assertTrue(converted['converted'])
+                self.assertEqual(converted['files'][0]['name'], 'PPSA12345.exfat')
+                self.assertFalse(saved[-1]['rawDownload'] or saved[-1]['keepPackages'])
+
+            t['save_path'] = str(root / 'foreign')
+            with self.assertRaises(ValueError):
+                b.add(dict(body, automatic=False, keepPackages=True))
+            self.assertEqual(b.owned[h], saved[-1])
 
     def test_candidates(self):
         files = [{'name': 'release/game.part01.rar'}, {'name': 'release/game.part02.rar'}]

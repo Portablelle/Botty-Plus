@@ -480,19 +480,34 @@ class Bridge:
 
     def add(self, body):
         hash = body['hash']
-        if body.get('platform', 'ps5') not in ('ps5', 'switch'): raise ValueError('Invalid platform')
+        platform = body.get('platform', 'ps5')
+        if platform not in ('ps5', 'switch'): raise ValueError('Invalid platform')
         if not HASH.fullmatch(hash):
             raise ValueError('Invalid hash')
+        automatic = body.get('automatic', False)
+        policy = dict(automatic=automatic, platform=platform,
+                      rawDownload=body.get('rawDownload') is True and not automatic and platform == 'ps5',
+                      keepPackages=body.get('keepPackages') is True and platform == 'ps5')
         existing = json.loads(self.qb('torrents/info?hashes=' + hash))
         if hash in self.owned:
             if existing:
-                if self.owned[hash].get('pending'):
-                    if Path(existing[0]['save_path']) != Path(self.owned[hash]['root']) or existing[0].get('category') != 'botty-ps5':
-                        raise ValueError('Pending add does not match the Botty destination')
-                    self.owned[hash].pop('pending', None)
-                    self.save()
-                    return {'hash': hash}
-                return self.snapshot(hash)
+                previous = self.owned[hash]
+                pending = previous.get('pending')
+                if Path(existing[0]['save_path']) != Path(previous['root']) or (pending and existing[0].get('category') != 'botty-ps5'):
+                    raise ValueError('Existing torrent does not match the Botty destination')
+                record = dict(previous)
+                if any(key in body for key in policy):
+                    record.update(policy)
+                record.pop('pending', None)
+                if record != previous:
+                    self.owned[hash] = record
+                    try:
+                        self.save()
+                    except Exception:
+                        self.owned[hash] = previous
+                        raise
+                    self.file_cache.pop(hash, None)
+                return {'hash': hash} if pending else self.snapshot(hash)
             del self.owned[hash]
             self.save()
         # Never adopt an unrelated existing torrent as a side effect of adding.
@@ -500,11 +515,7 @@ class Bridge:
             raise ValueError('Torrent already exists on server; use Import from candidates')
         root = str(Path(self.c['downloads']) / hash) + '/'
         fields = {'savepath': root, 'autoTMM': 'false', 'category': 'botty-ps5', 'paused': 'false'}
-        platform = body.get('platform', 'ps5')
-        automatic = body.get('automatic', False)
-        record = dict(root=root, created=True, automatic=automatic, platform=platform,
-                      rawDownload=body.get('rawDownload') is True and not automatic and platform == 'ps5',
-                      keepPackages=body.get('keepPackages') is True and platform == 'ps5')
+        record = dict(root=root, created=True, **policy)
         def record_intent():
             # Persist before dispatch: an accepted add can lose its HTTP response.
             self.owned[hash] = dict(record, pending=True)

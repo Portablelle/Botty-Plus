@@ -268,9 +268,12 @@ with tempfile.TemporaryDirectory(prefix='botty-integration-') as directory:
         assert retained_image.exists()
         assert request('/api/move',{'id':retained_id})['status']=='moved'
         assert (root/'test-library/PPSA77777.exfat').read_bytes()==image.read_bytes()
-        # Package metadata may arrive after the initial magnet add.
+        # A known package cannot use local conversion, including an encoded magnet display name.
         hash_='ab'*20
         magnet='magnet:?xt=urn:btih:'+hash_+'&dn=Game%2E%46%50%4b%47'
+        rejected=request('/api/torrent',{'action':'add','magnet':magnet,'automatic':True},expected=400)
+        assert 'Server' in rejected['error'] and not (root/'automatic'/(hash_+'.json')).exists()
+        assert not any(c['method']=='load.start' and c['params'][1]==magnet for c in rpc.calls)
         added=request('/api/torrent',{'action':'add','magnet':magnet,'automatic':True,'keepPackages':True})['torrent-added']
         (complete/'game.pkg').write_bytes(b'pkg')
         entries.append(dict(id=10,hashString=hash_,name='Unknown PS5 release',status=0,leftUntilDone=0,totalSize=3,downloadDir=str(complete),error=0,files=[dict(name='game.pkg',length=3,bytesCompleted=3)]))
@@ -285,6 +288,17 @@ with tempfile.TemporaryDirectory(prefix='botty-integration-') as directory:
         assert package['status']==6 and package['error']==0 and (complete/'game.pkg').read_bytes()==b'pkg'
         assert not any(j.get('torrentId')==added['id'] for j in state['jobs'])
         request('/api/extract',{'id':added['id']},expected=400)
+
+        # rTorrent can discover package members after accepting a magnet with no format hint.
+        late_hash='cd'*20
+        late_id=request('/api/torrent',{'action':'add','magnet':'magnet:?xt=urn:btih:'+late_hash,'automatic':True})['torrent-added']['id']
+        entries.append(dict(id=11,hashString=late_hash,name='Untitled',status=4,leftUntilDone=5,totalSize=5,downloadDir=str(complete),files=[dict(name='late.fpkg',length=5,bytesCompleted=0)]))
+        for _ in range(300):
+            late=next(t for t in request('/api/state')['torrents'] if t['id']==late_id)
+            if late['status']==0: break
+            time.sleep(.05)
+        assert late['status']==0 and late['leftUntilDone']==5 and 'Server' in late['errorString']
+        request('/api/torrent',{'id':late_id,'action':'resume'},expected=400)
 
         rpc.assert_clean()
         assert request('/api/beta/shutdown',{'confirmed':True})['ok'] is True

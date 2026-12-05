@@ -560,6 +560,7 @@ void automaticDownloads(){
     }
     try{
       auto entries=torrents();
+      localBackend().stopBlockedPackages(entries);
       {std::lock_guard<std::mutex> guard(lock);if(retiring||registeringLibrary||nativeUpdater->requested()||transferring||extracting||compressor.busy())continue;}
       for(const auto& file:fs::directory_iterator(paths.root/"automatic")){
         if(file.path().extension()!=".json")continue;

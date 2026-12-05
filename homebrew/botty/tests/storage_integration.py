@@ -54,6 +54,8 @@ with tempfile.TemporaryDirectory(prefix='botty-storage-http-') as tmp:
   # Uploaded metadata follows the same storage, enrollment and catalog pipeline.
   info=b'd6:lengthi123e4:name11:upload.fpKg12:piece lengthi16384e6:pieces20:12345678901234567890e'
   metadata=b'd4:info'+info+b'e';encoded=base64.b64encode(metadata).decode();uploaded_hash=hashlib.sha1(info).hexdigest()
+  rejected=request('/api/torrent',dict(action='add',metainfo=encoded,storage=external,automatic=True),400)
+  assert 'Server' in rejected['error'] and not (root/'rtorrent/state/incoming'/(uploaded_hash+'.torrent')).exists()
   request('/api/torrent',dict(action='add',metainfo=encoded,storage=external,automatic=False))
   uploaded=next(t for t in request('/api/state')['torrents'] if t['hashString']==uploaded_hash)
   assert uploaded['downloadDir']==str(usb/'botty/downloads/complete') and uploaded['status']!=0
