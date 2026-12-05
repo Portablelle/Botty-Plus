@@ -546,8 +546,23 @@ json queueDownload(const std::string& method,const json& arguments,const std::st
   auto torrent=result.contains("torrent-added")?result.at("torrent-added"):result.at("torrent-duplicate");
   auto hash=torrent.at("hashString").get<std::string>();
   if(!std::regex_match(hash,std::regex("[a-fA-F0-9]{40}")))throw std::runtime_error("Invalid torrent confirmation");
-  const bool isRemote=remote&&remote->contains(torrent.at("id"));auto file=automaticTaskPath(hash,torrent.at("id"),isRemote);
-  if(!result.contains("torrent-duplicate"))writeJson(file,{{"torrentId",torrent.at("id")},{"remote",isRemote},{"hash",hash},{"status",automatic?"waiting":"download-only"},{"storage",selected},{"platform",platform},{"keepPackages",keepPackages}});
+  const int id=torrent.at("id");
+  const bool isRemote=remote&&remote->contains(id);
+  const auto file=automaticTaskPath(hash,id,isRemote);
+  const auto status=automatic?"waiting":"download-only";
+  if(result.contains("torrent-duplicate")){
+    if(isRemote||platform!="ps5"||(automatic&&!keepPackages))return result;
+    const auto existing=getTorrent(id);
+    if(existing.at("hashString")==hash&&existing.value("packageConversionBlocked",false)){
+      auto task=json::parse(readText(file,16384));
+      task["status"]=status;
+      task["platform"]=platform;
+      task["keepPackages"]=keepPackages;
+      writeJson(file,task);
+    }
+  }else{
+    writeJson(file,{{"torrentId",id},{"remote",isRemote},{"hash",hash},{"status",status},{"storage",selected},{"platform",platform},{"keepPackages",keepPackages}});
+  }
   return result;
 }
 void automaticDownloads(){

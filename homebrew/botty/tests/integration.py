@@ -290,15 +290,29 @@ with tempfile.TemporaryDirectory(prefix='botty-integration-') as directory:
         request('/api/extract',{'id':added['id']},expected=400)
 
         # rTorrent can discover package members after accepting a magnet with no format hint.
-        late_hash='cd'*20
-        late_id=request('/api/torrent',{'action':'add','magnet':'magnet:?xt=urn:btih:'+late_hash,'automatic':True})['torrent-added']['id']
-        entries.append(dict(id=11,hashString=late_hash,name='Untitled',status=4,leftUntilDone=5,totalSize=5,downloadDir=str(complete),files=[dict(name='late.fpkg',length=5,bytesCompleted=0)]))
-        for _ in range(300):
+        for late_hash, mode in [('cd'*20, {'automatic':True,'keepPackages':True}), ('ef'*20, {'automatic':False})]:
+            magnet='magnet:?xt=urn:btih:'+late_hash
+            late_id=request('/api/torrent',{'action':'add','magnet':magnet,'automatic':True})['torrent-added']['id']
+            member=late_hash[:2]+'.fpkg'
+            partial=complete/member
+            partial.write_bytes(b'pa')
+            entries.append(dict(id=late_id,hashString=late_hash,name='Untitled',status=4,leftUntilDone=3,totalSize=5,downloadDir=str(complete),files=[dict(name=member,length=5,bytesCompleted=2)]))
+            for _ in range(300):
+                late=next(t for t in request('/api/state')['torrents'] if t['id']==late_id)
+                if late['status']==0: break
+                time.sleep(.05)
+            assert late['status']==0 and late['leftUntilDone']==3 and 'Server' in late['errorString']
+            request('/api/torrent',{'id':late_id,'action':'resume'},expected=400)
+            assert request('/api/torrent',{'action':'add','magnet':magnet,**mode})['torrent-duplicate']['id']==late_id
+            task=json.loads((root/'automatic'/(late_hash+'.json')).read_text())
+            expected_status='waiting' if mode['automatic'] else 'download-only'
+            assert task['status']==expected_status and task['keepPackages']==mode.get('keepPackages',False)
             late=next(t for t in request('/api/state')['torrents'] if t['id']==late_id)
-            if late['status']==0: break
-            time.sleep(.05)
-        assert late['status']==0 and late['leftUntilDone']==5 and 'Server' in late['errorString']
-        request('/api/torrent',{'id':late_id,'action':'resume'},expected=400)
+            assert late['status']==0 and late['error']==0 and partial.read_bytes()==b'pa'
+            request('/api/torrent',{'id':late_id,'action':'resume'})
+            late=next(t for t in request('/api/state')['torrents'] if t['id']==late_id)
+            assert late['status']==4 and late['leftUntilDone']==3
+            assert sum(c['method']=='load.start' and c['params'][1]==magnet for c in rpc.calls)==1
 
         rpc.assert_clean()
         assert request('/api/beta/shutdown',{'confirmed':True})['ok'] is True

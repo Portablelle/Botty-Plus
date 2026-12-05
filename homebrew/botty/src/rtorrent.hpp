@@ -171,8 +171,10 @@ public:
   void stopBlockedPackages(const json& items) {
     std::lock_guard<std::mutex> guard(mutex_);
     for(const auto& item:items)if(item.value("packageConversionBlocked",false)&&item.value("status",0)!=0){
+      const auto hash=item.at("hashString").get<std::string>();
+      if(!awaitingLocalConversion(hash,item.at("id")))continue;
       // A failure to stop one torrent must not delay the rest of the queue.
-      try{call("d.stop",json::array({item.at("hashString")}));call("session.save");}catch(...){}
+      try{call("d.stop",{hash});call("session.save");}catch(...){}
     }
   }
   json installationRpc(const std::string& method,const json& params=json::array({""})) {
