@@ -7,7 +7,7 @@ void formatDeletionEstimate(double bytes,char* out,unsigned size) noexcept;
 enum class Operation { none, emulationHome, emulationConfigure, emulationLaunch, emulationGame, pause, resume, verify, add, extract, move, remove, cancel, dismiss, search, grab, explore, exploreGrab, removeTorrent, removeLibrary, compress, cancelCompression, removeOriginal, restoreOriginal, transfer, nativeUpdate, checkNativeUpdate, importRemote };
 struct Command {
     Operation operation=Operation::none;
-    bool refresh=false,automatic=true,torrent=false,useRemote=false,switchContent=false;
+    bool refresh=false,automatic=true,torrent=false,useRemote=false,switchContent=false,keepPackages=false;
     std::array<char,64> storage{};
     std::array<char,65> serviceVersion{};
     std::array<char,96> id{};
@@ -60,7 +60,7 @@ struct Workflow {
     unsigned optionCount=0;
     // The last disk and download mode are remembered for this launch.
     std::array<char,64> lastStorage{};
-    bool lastAutomatic=true,emulationDownload=false;
+    bool lastAutomatic=true,lastKeepPackages=false,emulationDownload=false;
     void open(const Entry*,unsigned,const Catalog&) noexcept;
     // Starts one Quick action. True emits a safe action that runs immediately.
     bool choose(Operation,const Catalog&,bool busy) noexcept;

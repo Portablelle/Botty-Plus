@@ -17,12 +17,17 @@ function closeModal(){$('modal').hidden=true;modalAction=null;if(lastFocus&&last
 $('cancel').onclick=closeModal;$('confirm').onclick=()=>{if(performance.now()-modalOpened<250)return;const fn=modalAction,value=$('field').value;closeModal();if(fn)fn(value);};
 function chooseStorage(current,workflow,next){
  const adding=['download','import'].includes(workflow),transfer=workflow==='transfer',engineChoice=workflow==='download';
- modal(adding?'Where should this game go?':'Choose destination storage','Choose a disk using its available space. '+(adding?'Full auto detects the format and prepares on that disk. FPKG conversion runs on Server only. Preparation needs extra space; estimates follow inspection.':'Existing files are never overwritten.'),'Continue',()=>next({storage:$('storage-choice').value,...(adding?{automatic:$('process-choice').value==='auto',...(engineChoice?{engine:$('engine-choice').value}:{})}:{})}));
+ modal(adding?'Where should this game go?':'Choose destination storage',adding?'Choose a storage disk and what to do after downloading. Converting PKG/FPKG to exFAT requires the dedicated server.':'Existing files are never overwritten.','Continue',()=>{
+  const choice={storage:$('storage-choice').value};
+  if(adding){const mode=$('process-choice').value;choice.automatic=mode!=='download';choice.keepPackages=mode==='keep-packages';}
+  if(engineChoice)choice.engine=$('engine-choice').value;
+  next(choice);
+ });
  if(adding&&engineChoice){const label=node('label','Download on'),engine=node('select');engine.id='engine-choice';for(const [value,text] of [['rtorrent','PS5 (rTorrent)'],['qbittorrent','Dedicated server (qBittorrent)']]){const option=node('option',text);option.value=value;option.disabled=value==='qbittorrent'&&!state.remoteDownloads?.enabled;engine.appendChild(option);}label.appendChild(engine);$('storage-options').appendChild(label);}
  const label=node('label','Storage'),select=node('select');select.id='storage-choice';
  for(const disk of state.storage||[]){const option=node('option',disk.label+' — '+(disk.available?size(disk.freeBytes)+' free':'Disconnected')+(disk.id===current?' (current disk)':''));option.value=disk.id;option.disabled=!disk.available||(transfer&&disk.id===current);select.appendChild(option);}
  if(!transfer)select.value=current||'internal';else select.value=Array.from(select.options).find(o=>!o.disabled)?.value||'';label.appendChild(select);$('storage-options').appendChild(label);
- if(adding){const modeLabel=node('label','Process'),mode=node('select');mode.id='process-choice';for(const [value,text] of [['auto','Full auto: Prepare and add to Library'],['download','Download only']]){const option=node('option',text);option.value=value;mode.appendChild(option);}modeLabel.appendChild(mode);$('storage-options').appendChild(modeLabel);}
+ if(adding){const modeLabel=node('label','After download'),mode=node('select');mode.id='process-choice';for(const [value,text] of [['auto','Auto: Convert PKG/FPKG to exFAT'],['keep-packages','Auto: Keep original PKG/FPKG'],['download','Download only']]){const option=node('option',text);option.value=value;mode.appendChild(option);}modeLabel.appendChild(mode);$('storage-options').appendChild(modeLabel);}
  $('confirm').disabled=!Array.from(select.options).some(o=>!o.disabled);select.focus();
 }
 function storageLabel(id){return (state.storage||[]).find(d=>d.id===id)?.label||(id&&id!=='internal'?'External disk unavailable':'Internal SSD');}

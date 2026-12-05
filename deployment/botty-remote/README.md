@@ -168,13 +168,20 @@ outputs live in `conversions/<hash>/` next to the registry; allow space there fo
 the image plus overhead. Only one conversion starts at a time per bridge.
 A process lock prevents a restarted bridge from racing a surviving converter.
 
-Full auto converts a single package; multiple variants enter Needs you for an
-explicit choice. Download only keeps packages on the server. `/prepare` accepts
-an imported hash and an optional exact `package` member name to choose/retry.
-Update the supplied nginx public-route map to allow this authenticated route.
-The PS5 never receives the package itself. Pausing the torrent or import does
-not suspend an already running conversion. Converted output is kept for retry;
-an incomplete private output is not overwritten automatically.
+In exFAT mode, the bridge converts a single package. Multiple variants enter
+Needs you for an explicit choice. `/prepare` accepts an imported hash and an
+optional exact `package` member name to choose or retry. Update the supplied
+nginx public-route map to allow this authenticated route.
+
+With an updated bridge and manager, **Auto: Keep original PKG/FPKG** transfers
+the original members to the selected PS5 disk when packages are detected.
+**Download only** transfers the original PS5 torrent files, including archives,
+packages and ancillary files. The bridge keeps the server's seeding copy.
+Existing download-only records retain their original policy.
+
+Pausing the torrent or import does not suspend an already running conversion.
+Converted output is kept for retry; an incomplete private output is not
+overwritten automatically.
 
 Run `python3 test_server.py`, `python3 test_forge.py` and `python3 test_apr.py` before deploying. These
 changes do not install Forge, change your running service or modify any torrent.

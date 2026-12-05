@@ -293,7 +293,7 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual([f['name'] for f in state['files']], ['game.rar', 'game.r00'])
         self.assertEqual(state['total'], 10)
 
-    def test_packages_wait_for_selection_and_never_transfer_raw(self):
+    def test_package_conversion_waits_for_selection(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve(); tmp = str(root)
             for name in ('game.pkg', 'backport.pkg'): (root / name).write_bytes(b'pkg')
@@ -323,6 +323,26 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(b.snapshot(h)['preparation']['status'], 'download-only')
             b.owned[h]['automatic'] = True; b.forge = None
             self.assertFalse(b.snapshot(h)['complete'])
+
+    def test_original_package_import_keeps_mixed_inventory_and_ignores_old_conversion(self):
+        b = bridge.Bridge.__new__(bridge.Bridge)
+        h = 'c' * 40
+        b.owned = {h: {'root': '/fixture', 'preparedImage': {'name': 'old.exfat'}}}
+        b.file_cache = {}
+        b.save = lambda: None
+        t = dict(name='Game PS5', save_path='/fixture', state='uploading', dlspeed=0, upspeed=0, num_seeds=0, num_leechs=0)
+        files = [dict(name=name, size=3, progress=1, index=i)
+                 for i, name in enumerate(('game.rar', 'game.FPKG', 'dlc.pkg'))]
+        b.info = lambda _: (t, files, True)
+        for options in (dict(automatic=False, raw_download=True), dict(keep_packages=True)):
+            state = b.import_torrent(h, **options)
+            self.assertTrue(state['complete'])
+            self.assertTrue(state['packageKept'])
+            self.assertNotIn('preparation', state)
+            self.assertEqual([f['name'] for f in state['files']], ['game.rar', 'game.FPKG', 'dlc.pkg'])
+            self.assertEqual(b.file_member(h, '1', 'game.FPKG', 3)[1], state['files'][1])
+            with self.assertRaises(ValueError):
+                b.prepare(h, 'game.FPKG')
 
     def test_candidates(self):
         files = [{'name': 'release/game.part01.rar'}, {'name': 'release/game.part02.rar'}]

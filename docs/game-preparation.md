@@ -1,9 +1,16 @@
 # Unified game preparation
 
 The native settings sheet and web interface offer a download engine (PS5 or
-Server), a destination disk, and **Prepare and add to Library** or **Download
-only**. Preparation does not imply recompression. Its output goes directly onto
-the selected disk; the final Library publication on that disk is a rename.
+Server), a destination disk and three choices under **After download**.
+
+- **Auto: Convert PKG/FPKG to exFAT** prepares content for Library and uses the
+  dedicated server to convert packages.
+- **Auto: Keep original PKG/FPKG** preserves packages on the selected PS5 disk
+  and prepares other recognized formats for Library.
+- **Download only** keeps the original download on the selected PS5 disk.
+
+Preparation does not imply recompression. Its output goes directly onto the
+selected disk; the final Library publication on that disk is a rename.
 
 ## Detection and plans
 
@@ -12,11 +19,12 @@ the selected disk; the final Library publication on that disk is a rename.
 | First RAR volume (`.rar`, `.part01.rar`) | Extract once on the destination disk; retain original volumes. |
 | PS5 folder (`sce_sys/param.json`, PPSA title and `eboot.bin`) | Publish the selected game folder. Local torrents retain a seeding copy. |
 | exFAT, UFS2 `.ffpkg`, PFS `.ffpfs` / `.ffpfsc` signature | Publish the existing image without extracting or repacking it. ShadowMount must recognize it before readiness. |
-| `.pkg` / `.fpkg` | Server-only Dump Forge inspection and streaming conversion to exFAT; transfer only the resulting image. |
-| Multiple packages or archive sets | Require an explicit source choice; never choose a backport or DLC by filename. |
+| `.pkg` / `.fpkg` | Keep original files or use server-only Dump Forge inspection and streaming conversion to exFAT. |
+| Multiple packages or archive sets | Preparation requires an explicit source choice; keeping packages preserves all original members. |
 | Unsupported or ambiguous contents | Stop with an explanation; preserve originals. |
 
-`FPKG` in a release name is a conservative local refusal signal. `DUPLEX` is a
+`FPKG` in a release name is a package hint. In the automatic keep mode, this
+also preserves archives announced as FPKG. `DUPLEX` is a
 publisher tag, not a folder-format signature. A bounded NFO read can explain
 that a folder was announced, but cannot authorize an operation. In particular,
 “Remove fakelib content if needed” never deletes files or changes conversion
@@ -86,12 +94,11 @@ The existing native Manrope/tokens and controller sheet layout are retained.
 
 ## Boundaries
 
-Local FPKG additions are refused from torrent metadata and known release-name
-hints. A magnet with no useful name can only be stopped once rTorrent exposes
-its metadata; this is not a zero-byte guarantee. Archive headers are preflighted
-before extraction and raw packages inside archives are refused on PS5. The
-server converter currently accepts explicit package members, not opaque
-PKG-inside-RAR collections. Such collections require server-side unpacking
-before enrollment. Encrypted archives require a password and manual preparation.
+Local FPKG downloads can use torrent files or magnets. Botty checks torrent
+metadata for package members once it becomes available. **Download only** also
+keeps archives whose torrent metadata gives no indication that they contain
+packages. During PS5 preparation, Botty checks archive headers before extracting
+and stops if it finds raw packages. Server conversion requires a standalone
+package member. Encrypted archives require a password and manual preparation.
 No automatic backport removal, firmware choice, DLC installation, source cleanup,
 or deployment is included. Console runtime acceptance is separate from host tests.

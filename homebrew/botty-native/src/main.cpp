@@ -554,7 +554,7 @@ void drawDiscover(Canvas& c,bool requested,const char* detail) noexcept {
         for(unsigned i=0;i<3;++i)c.stroke(static_cast<float>(compareX+27),static_cast<float>(444+i*6),static_cast<float>(compareX+51),static_cast<float>(444+i*6),3,ink);
         middle(c,static_cast<int>(compareX+68),414,72,"Compare sources",28,ink,bold);
         char disk[96];storageName(workflow.lastStorage.data(),disk,sizeof(disk));
-        if(catalog.storageSupported)std::snprintf(label,sizeof(label),"Best source \xc2\xb7 %s \xc2\xb7 %s \xe2\x80\x94 change before downloading",workflow.lastAutomatic?"Full auto":"Download only",disk);
+        if(catalog.storageSupported)std::snprintf(label,sizeof(label),"Best source \xc2\xb7 %s \xc2\xb7 %s \xe2\x80\x94 change before downloading",workflow.lastAutomatic?(workflow.lastKeepPackages?"Auto (keep PKG/FPKG)":"Full auto"):"Download only",disk);
         else std::snprintf(label,sizeof(label),"Best source \xe2\x80\x94 change before downloading");
         text(c,96,508,label,20,24,muted);
     }else {
@@ -1121,9 +1121,9 @@ void drawSheet(Canvas& c) noexcept {
             showArrows=count>0;
         }else if(row==Row::mode){
             std::snprintf(label,sizeof(label),"After download");
-            std::snprintf(value,sizeof(value),"%s",workflow.command.automatic?workflow.command.switchContent?"Verify and import into Emulation":"Prepare and add to Library":"Keep the download only");
-            std::snprintf(sub,sizeof(sub),"%s",workflow.command.automatic?(workflow.command.switchContent?"Extract archives, identify game / update / DLC, then import":"Detect format, prepare, then add to Library"):"Prepare it later from Activity");
-            index=workflow.command.automatic?0:1;count=2;showArrows=true;
+            std::snprintf(value,sizeof(value),"%s",workflow.command.automatic?workflow.command.switchContent?"Verify and import into Emulation":workflow.command.keepPackages?"Auto: Keep PKG/FPKG":"Auto: Convert PKG/FPKG to exFAT":"Keep the download only");
+            std::snprintf(sub,sizeof(sub),"%s",workflow.command.automatic?(workflow.command.switchContent?"Extract archives, identify game / update / DLC, then import":workflow.command.keepPackages?"Keep packages as-is. Prepare other formats for Library.":"Prepare for Library. Package conversion uses Server."):"Keep the original files on the selected disk");
+            count=workflow.command.switchContent?2:3;index=workflow.command.automatic?(workflow.command.keepPackages?1:0):count-1;showArrows=true;
         }else if(row==Row::archive){
             std::snprintf(label,sizeof(label),"%s",target&&target->remotePreparation?"Server package":"Archive");
             // Show the archive the sheet will submit, wherever a refresh moved it.
@@ -1171,7 +1171,7 @@ void drawSheet(Canvas& c) noexcept {
     const char* label=ctaLabel(op);const unsigned lw=26+16+width(c,label,32,bold),lx=1200+(640-lw)/2;
     glyph(c,Glyph::cross,static_cast<float>(lx),static_cast<float>(cta+37),accentInk,26.f/24,3.5f);
     middle(c,static_cast<int>(lx+42),static_cast<int>(cta+8),84,label,32,accentInk,bold);
-    const char* note=workflow.notice[0]?workflow.notice.data():target&&target->remotePreparation?"Server conversion uses the disk selected for this download.":target&&target->formatHint[0]?target->formatHint.data():download&&workflow.sourceIndex<workflow.sourceCount&&botty::packageHint(workflow.sources[workflow.sourceIndex].name.data())?"FPKG announced: choose Server for conversion to exFAT. Multiple packages require a choice.":download?"Format checked from files. FPKG needs Server. Preparation space is additional.":explain(op,target);
+    const char* note=workflow.notice[0]?workflow.notice.data():target&&target->remotePreparation?"Server conversion uses the disk selected for this download.":target&&target->formatHint[0]?target->formatHint.data():download&&workflow.sourceIndex<workflow.sourceCount&&botty::packageHint(workflow.sources[workflow.sourceIndex].name.data())?"FPKG announced. Choose the package format in After download.":download?"Package conversion to exFAT runs on Server.":explain(op,target);
     wrap(c,1192,static_cast<int>(layout.noteTop),note,20,30,656,3,workflow.notice[0]?warning:muted);
     const bool row=!ctaFocus&&workflow.focus<workflow.rowCount;
     const auto focusedRow=row?workflow.rows[workflow.focus]:Row::source;

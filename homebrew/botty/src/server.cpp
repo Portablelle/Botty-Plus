@@ -1,4 +1,5 @@
 #include "core.hpp"
+#include "content.hpp"
 #include "storage.hpp"
 #include "progress.hpp"
 #include "operations.hpp"
@@ -535,18 +536,18 @@ json importEmulation(const json& body) {
 }
 // Only explicitly requested Prowlarr downloads enter this durable queue.
 fs::path automaticTaskPath(const std::string& hash,int id,bool isRemote){return paths.root/"automatic"/(isRemote?"remote-"+std::to_string(id)+".json":hash+".json");}
-json queueDownload(const std::string& method,const json& arguments,const std::string& selected="internal",bool automatic=true,const std::string& engine="rtorrent",const std::string& platform="ps5"){
+json queueDownload(const std::string& method,const json& arguments,const std::string& selected="internal",bool automatic=true,const std::string& engine="rtorrent",const std::string& platform="ps5",bool keepPackages=false){
   if(platform!="ps5"&&platform!="switch")throw std::runtime_error("Choose PS5 or Switch preparation");
   std::lock_guard<std::mutex> guard(lock);if(transferring||retiring)throw std::runtime_error("Wait for the storage transfer to finish");
   nativeUpdater->requireAdmission();
   const auto selectedPaths=storage.get(selected);
-  auto args=arguments;args["download-dir"]=selectedPaths.complete.string();args["storage"]=selected;args["engine"]=engine;args["automatic"]=automatic;args["platform"]=platform;
+  auto args=arguments;args["download-dir"]=selectedPaths.complete.string();args["storage"]=selected;args["engine"]=engine;args["automatic"]=automatic;args["platform"]=platform;args["keepPackages"]=keepPackages;
   auto result=rpc(method,args);
   auto torrent=result.contains("torrent-added")?result.at("torrent-added"):result.at("torrent-duplicate");
   auto hash=torrent.at("hashString").get<std::string>();
   if(!std::regex_match(hash,std::regex("[a-fA-F0-9]{40}")))throw std::runtime_error("Invalid torrent confirmation");
   const bool isRemote=remote&&remote->contains(torrent.at("id"));auto file=automaticTaskPath(hash,torrent.at("id"),isRemote);
-  if(!result.contains("torrent-duplicate"))writeJson(file,{{"torrentId",torrent.at("id")},{"remote",isRemote},{"hash",hash},{"status",automatic?"waiting":"download-only"},{"storage",selected},{"platform",platform}});
+  if(!result.contains("torrent-duplicate"))writeJson(file,{{"torrentId",torrent.at("id")},{"remote",isRemote},{"hash",hash},{"status",automatic?"waiting":"download-only"},{"storage",selected},{"platform",platform},{"keepPackages",keepPackages}});
   return result;
 }
 void automaticDownloads(){
@@ -559,7 +560,6 @@ void automaticDownloads(){
     }
     try{
       auto entries=torrents();
-      try{localBackend().enforcePackagePolicy(entries);}catch(...){}
       {std::lock_guard<std::mutex> guard(lock);if(retiring||registeringLibrary||nativeUpdater->requested()||transferring||extracting||compressor.busy())continue;}
       for(const auto& file:fs::directory_iterator(paths.root/"automatic")){
         if(file.path().extension()!=".json")continue;
@@ -572,8 +572,13 @@ void automaticDownloads(){
         if(existing){task["status"]="tracked";writeJson(file.path(),task);continue;}
         for(const auto& torrent:entries){
           if(torrent.at("id")!=sourceId||torrent.at("hashString")!=task.at("hash")||torrent.value("leftUntilDone",1ULL)!=0||torrent.value("error",0)!=0||torrent.value("status",0)==1||torrent.value("status",0)==2)continue;
+          const bool switchRequested=task.value("platform",std::string("ps5"))=="switch";
+          if(!switchRequested&&task.value("keepPackages",false)&&
+              (torrent.value("remote",false)?torrent.value("packageKept",false):packageTorrent(torrent))){
+            task["status"]="download-only";writeJson(file.path(),task);break;
+          }
           const auto archives=archiveSets(torrent);
-          const bool switchContent=task.value("platform",std::string("ps5"))=="switch"||switchTorrent(torrent);
+          const bool switchContent=switchRequested||switchTorrent(torrent);
           if(switchContent)task["platform"]="switch";
           if(archives.size()>1&&!switchContent){
             json job={{"id",randomId()},{"torrentId",sourceId},{"hash",task.at("hash")},{"remote",torrent.value("remote",false)},{"name",torrent.at("name")},{"automatic",true},{"status","failed"},{"phase","Needs attention"},{"error","Multiple RAR sets found. Choose the archive to prepare."}};
@@ -942,7 +947,7 @@ int main(int argc,char** argv) {
       else res.set_content(data,"application/octet-stream");
     });
     server.Post("/api/explore",[](const auto& req,auto& res){std::lock_guard<std::mutex> guard(lock);nativeUpdater->requireAdmission();const auto sort=json::parse(req.body).at("sort").template get<std::string>();if(sort.empty())throw std::runtime_error("Choose an Explore sort");explore.start(paths,"PS5",sort,json::parse(req.body).value("refresh",false));reply(res,{{"ok",true}},202);});
-    server.Post("/api/explore/add",[](const auto& req,auto& res){std::lock_guard<std::mutex> guard(lock);nativeUpdater->requireAdmission();const auto body=json::parse(req.body);const auto selected=body.value("storage","internal");storage.get(selected);const bool automatic=body.value("automatic",true);const auto engine=selectedDownloadEngine(body);const auto platform=body.value("platform",std::string("ps5"));explore.add(paths,body.at("id").template get<std::string>(),[selected,automatic,engine,platform](const std::string& method,const json& args){return queueDownload(method,args,selected,automatic,engine,platform);});reply(res,{{"ok",true}},202);});
+    server.Post("/api/explore/add",[](const auto& req,auto& res){std::lock_guard<std::mutex> guard(lock);nativeUpdater->requireAdmission();const auto body=json::parse(req.body);const auto selected=body.value("storage","internal");storage.get(selected);const bool automatic=body.value("automatic",true);const auto engine=selectedDownloadEngine(body);const auto platform=body.value("platform",std::string("ps5"));explore.add(paths,body.at("id").template get<std::string>(),[selected,automatic,engine,platform,keepPackages=body.value("keepPackages",false)](const std::string& method,const json& args){return queueDownload(method,args,selected,automatic,engine,platform,keepPackages);});reply(res,{{"ok",true}},202);});
     server.Post("/api/emulation/import",[](const auto& req,auto& res){reply(res,importEmulation(json::parse(req.body)),202);});
     server.Post("/api/emulation/home",[](const auto& req,auto& res){
       std::lock_guard<std::mutex> guard(lock);nativeUpdater->requireAdmission();
@@ -958,7 +963,7 @@ int main(int argc,char** argv) {
       reply(res,{{"ok",true},{"launchPath",path},{"engine","embedded-eden"}});
     });
     server.Post("/api/search",[](const auto& req,auto& res){std::lock_guard<std::mutex> guard(lock);nativeUpdater->requireAdmission();search.start(paths,json::parse(req.body).at("query").template get<std::string>());reply(res,{{"ok",true}},202);});
-    server.Post("/api/search/add",[](const auto& req,auto& res){std::lock_guard<std::mutex> guard(lock);nativeUpdater->requireAdmission();const auto body=json::parse(req.body);const auto selected=body.value("storage","internal");storage.get(selected);const bool automatic=body.value("automatic",true);const auto engine=selectedDownloadEngine(body);const auto platform=body.value("platform",std::string("ps5"));search.add(paths,body.at("id").template get<std::string>(),[selected,automatic,engine,platform](const std::string& method,const json& args){return queueDownload(method,args,selected,automatic,engine,platform);});reply(res,{{"ok",true}},202);});
+    server.Post("/api/search/add",[](const auto& req,auto& res){std::lock_guard<std::mutex> guard(lock);nativeUpdater->requireAdmission();const auto body=json::parse(req.body);const auto selected=body.value("storage","internal");storage.get(selected);const bool automatic=body.value("automatic",true);const auto engine=selectedDownloadEngine(body);const auto platform=body.value("platform",std::string("ps5"));search.add(paths,body.at("id").template get<std::string>(),[selected,automatic,engine,platform,keepPackages=body.value("keepPackages",false)](const std::string& method,const json& args){return queueDownload(method,args,selected,automatic,engine,platform,keepPackages);});reply(res,{{"ok",true}},202);});
     server.Post("/api/torrent",[](const auto& req,auto& res){
       auto body=json::parse(req.body);const auto action=body.at("action").template get<std::string>();
       if(action=="add") {
@@ -966,11 +971,11 @@ int main(int argc,char** argv) {
           if(body.contains("magnet"))throw std::runtime_error("Choose a magnet link or a torrent file");
           const auto metainfo=body.at("metainfo").template get<std::string>();
           if(metainfo.empty()||metainfo.size()>1398104)throw std::runtime_error("Torrent files must be between 1 byte and 1 MiB");
-          reply(res,queueDownload("torrent-add",{{"metainfo",metainfo}},body.value("storage","internal"),body.value("automatic",false),body.value("engine",std::string("rtorrent")),body.value("platform",std::string("ps5"))));return;
+          reply(res,queueDownload("torrent-add",{{"metainfo",metainfo}},body.value("storage","internal"),body.value("automatic",false),body.value("engine",std::string("rtorrent")),body.value("platform",std::string("ps5")),body.value("keepPackages",false)));return;
         }
         const auto magnet=body.at("magnet").template get<std::string>();
         if(magnet.rfind("magnet:?",0)!=0 || magnet.size()>16384)throw std::runtime_error("Enter a valid magnet link");
-        reply(res,queueDownload("torrent-add",{{"filename",magnet}},body.value("storage","internal"),body.value("automatic",false),body.value("engine",std::string("rtorrent")),body.value("platform",std::string("ps5"))));return;
+        reply(res,queueDownload("torrent-add",{{"filename",magnet}},body.value("storage","internal"),body.value("automatic",false),body.value("engine",std::string("rtorrent")),body.value("platform",std::string("ps5")),body.value("keepPackages",false)));return;
       }
       if(transferring)throw std::runtime_error("Wait for the storage transfer to finish");
       const int id=body.at("id").template get<int>();
@@ -1039,9 +1044,9 @@ int main(int argc,char** argv) {
       const auto selected=body.value("storage",std::string("internal"));auto selectedPaths=storage.get(selected);
       std::string detected="ps5";for(const auto& candidate:torrents())if(candidate.at("hashString")==hash&&switchTorrent(candidate)){detected="switch";break;}
       const auto platform=body.value("platform",detected);if(platform!="switch"&&platform!="ps5")throw std::runtime_error("Invalid preparation platform");
-      json arguments={{"download-dir",selectedPaths.complete.string()},{"storage",selected},{"platform",platform},{"automatic",body.value("automatic",true)}};if(body.contains("parallelConnections"))arguments["parallelConnections"]=body.at("parallelConnections");
+      json arguments={{"download-dir",selectedPaths.complete.string()},{"storage",selected},{"platform",platform},{"automatic",body.value("automatic",true)},{"keepPackages",body.value("keepPackages",false)}};if(body.contains("parallelConnections"))arguments["parallelConnections"]=body.at("parallelConnections");
       const auto result=remote->add(hash,arguments,true);
-      if(result.contains("torrent-added"))writeJson(automaticTaskPath(hash,result.at("torrent-added").at("id"),true),{{"torrentId",result.at("torrent-added").at("id")},{"remote",true},{"hash",hash},{"status",body.value("automatic",true)?"waiting":"download-only"},{"storage",selected},{"platform",platform}});
+      if(result.contains("torrent-added"))writeJson(automaticTaskPath(hash,result.at("torrent-added").at("id"),true),{{"torrentId",result.at("torrent-added").at("id")},{"remote",true},{"hash",hash},{"status",body.value("automatic",true)?"waiting":"download-only"},{"storage",selected},{"platform",platform},{"keepPackages",arguments.at("keepPackages")}});
       reply(res,result,202);
     });
     server.Post("/api/extract",[](const auto& req,auto& res){

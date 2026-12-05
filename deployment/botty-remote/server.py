@@ -132,7 +132,7 @@ def compatibility(name, files, root=None, complete=False):
         return {'kind': 'switch', 'verified': False, 'reason': 'NSP/XCI download; headers checked on completion'}
     packages = [n for n in names if n.lower().endswith(('.pkg', '.fpkg'))]
     if packages:
-        return {'kind': 'pkg', 'verified': False, 'reason': 'Package; server conversion required'}
+        return {'kind': 'pkg', 'verified': False, 'reason': 'Package; keep original or convert on server'}
     # Completed loose folders/images require content evidence, not release names.
     candidates = []
     if complete and root:
@@ -259,7 +259,13 @@ class Bridge:
             raise ValueError('Torrent location changed; import again explicitly')
         if require_owned and self.owned[hash].get('pending') and t.get('category') != 'botty-ps5':
             raise ValueError('Pending add does not match the Botty category')
-        if require_owned and not self.owned[hash].get('package'):
+        record = self.owned[hash] if require_owned else {}
+        package_kept = (record.get('rawDownload') or record.get('keepPackages')) and (
+            t['name'].lower().endswith(('.pkg', '.fpkg'))
+            or re.search(r'(?<![a-z0-9])fpkg(?![a-z0-9])', t['name'].lower())
+            or any(f['name'].lower().endswith(('.pkg', '.fpkg')) for f in files))
+        raw_download = record.get('rawDownload') or package_kept
+        if require_owned and not raw_download and not self.owned[hash].get('package'):
             unpacked = [f for f in files if not f['name'].lower().endswith(('.pkg', '.fpkg'))]
             if unpacked and len(unpacked) != len(files):
                 content = compatibility(t['name'], unpacked, t['save_path'], complete)
@@ -271,6 +277,10 @@ class Bridge:
                 'total': sum(f['size'] for f in files), 'done': sum(int(f['size'] * f['progress']) for f in files),
                 'rate': t['dlspeed'], 'upload': t['upspeed'], 'peers': t['num_seeds'] + t['num_leechs'],
                 'files': [{'index': f['index'], 'name': f['name'], 'size': f['size']} for f in files]}
+        if raw_download:
+            if package_kept:
+                result['packageKept'] = True
+            return result
         if require_owned and self.owned[hash].get('platform') == 'switch':
             result['platform'] = 'switch'
             result['complete'] = False
@@ -294,7 +304,7 @@ class Bridge:
             return result
         packages = [f for f in files if f['name'].lower().endswith(('.pkg', '.fpkg'))]
         if packages and require_owned:
-            result['complete'] = False  # A raw package must never be sent to the PS5.
+            result['complete'] = False  # Wait for the converted image in preparation mode.
             result['preparation'] = {'status': 'waiting', 'phase': 'Waiting for package download'}
             if complete:
                 forge = getattr(self, 'forge', None)
@@ -328,7 +338,9 @@ class Bridge:
 
     def file_member(self, hash, index, expected_name, expected_size):
         # Avoid fetching the entire torrent inventory for every small file.
-        prepared = self.owned[hash].get('preparedSwitch')
+        record = self.owned[hash]
+        raw_download = bool(record.get('rawDownload') or record.get('keepPackages'))
+        prepared = None if raw_download else record.get('preparedSwitch')
         if prepared:
             member = next((f for f in prepared['files'] if str(f['index']) == str(index)), None)
             if not member or member['name'] != expected_name or member['size'] != expected_size:
@@ -338,7 +350,7 @@ class Bridge:
                 if Forge.identity(Path(root) / member['name'], f.fileno()) != member['identity']:
                     raise ValueError('Prepared Switch file changed')
             return root, {k: member[k] for k in ('index', 'name', 'size', 'identity')}
-        published = self.owned[hash].get('preparedImage')
+        published = None if raw_download else record.get('preparedImage')
         if published:
             forge = getattr(self, 'forge', None)
             if not forge or str(index) != '0' or expected_name != published['name'] or expected_size != published['size']:
@@ -347,16 +359,16 @@ class Bridge:
             if Forge.identity(output) != published['identity']:
                 raise ValueError('Converted image changed')
             return str(output.parent), {'index': 0, 'name': output.name, 'size': published['size'], 'identity': published['identity']}
-        root = self.owned[hash]['root']
+        root = record['root']
         now = time.monotonic()
         cached = self.file_cache.get(hash)
-        if not cached or cached['root'] != root or now - cached['at'] >= 5:
+        if not cached or cached['root'] != root or cached['rawDownload'] != raw_download or now - cached['at'] >= 5:
             snapshot = self.snapshot(hash)
             if not snapshot['complete']:
                 raise ValueError('All torrent files must be complete')
-            if self.owned[hash].get('preparedImage') or self.owned[hash].get('preparedSwitch'):
+            if not raw_download and (record.get('preparedImage') or record.get('preparedSwitch')):
                 return self.file_member(hash, index, expected_name, expected_size)
-            cached = {'root': root, 'at': now,
+            cached = {'root': root, 'at': now, 'rawDownload': raw_download,
                       'files': {str(f['index']): f for f in snapshot['files']}}
             self.file_cache.pop(hash, None)
             while len(self.file_cache) >= 4:
@@ -422,7 +434,7 @@ class Bridge:
         self.discovery_cache = cache
         return list(cache.values())
 
-    def import_torrent(self, hash, automatic=True, platform=None):
+    def import_torrent(self, hash, automatic=True, platform=None, raw_download=False, keep_packages=False):
         t, files, complete = self.info(hash)
         if platform not in (None, 'ps5', 'switch'): raise ValueError('Invalid platform')
         kind = compatibility(t['name'], files, t['save_path'], complete)
@@ -432,15 +444,18 @@ class Bridge:
             self.owned[hash] = {'root': t['save_path'], 'created': False}
         else:
             self.owned[hash]['root'] = t['save_path']
-        if platform not in (None, 'ps5', 'switch'): raise ValueError('Invalid platform')
-        self.owned[hash]['platform'] = platform or ('switch' if kind['kind'] == 'switch' else 'ps5')
-        self.owned[hash]['automatic'] = automatic
+        platform = platform or ('switch' if kind['kind'] == 'switch' else 'ps5')
+        self.owned[hash].update(platform=platform, automatic=automatic,
+                                rawDownload=raw_download is True and not automatic and platform == 'ps5',
+                                keepPackages=keep_packages is True and platform == 'ps5')
         self.save()
         return self.snapshot(hash)
 
     def prepare(self, hash, package=None):
         if hash not in self.owned:
             raise ValueError('Import the torrent first')
+        if self.owned[hash].get('rawDownload') or self.owned[hash].get('keepPackages'):
+            raise ValueError('This import keeps the original packages')
         t, files, complete = self.info(hash)
         if Path(t['save_path']) != Path(self.owned[hash]['root']):
             raise ValueError('Source location changed')
@@ -485,9 +500,14 @@ class Bridge:
             raise ValueError('Torrent already exists on server; use Import from candidates')
         root = str(Path(self.c['downloads']) / hash) + '/'
         fields = {'savepath': root, 'autoTMM': 'false', 'category': 'botty-ps5', 'paused': 'false'}
+        platform = body.get('platform', 'ps5')
+        automatic = body.get('automatic', False)
+        record = dict(root=root, created=True, automatic=automatic, platform=platform,
+                      rawDownload=body.get('rawDownload') is True and not automatic and platform == 'ps5',
+                      keepPackages=body.get('keepPackages') is True and platform == 'ps5')
         def record_intent():
             # Persist before dispatch: an accepted add can lose its HTTP response.
-            self.owned[hash] = {'root': root, 'created': True, 'pending': True, 'automatic': body.get('automatic', False), 'platform': body.get('platform', 'ps5')}
+            self.owned[hash] = dict(record, pending=True)
             self.save()
         if 'filename' in body:
             magnet = body['filename']
@@ -529,7 +549,7 @@ class Bridge:
             del self.owned[hash]
             self.save()
             raise ValueError('qBittorrent rejected torrent')
-        self.owned[hash] = {'root': root, 'created': True, 'automatic': body.get('automatic', False), 'platform': body.get('platform', 'ps5')}
+        self.owned[hash] = record
         self.save()
         return {'hash': hash}
 
@@ -649,7 +669,8 @@ class Handler(BaseHTTPRequestHandler):
                     if route == ['add']:
                         result = b.add(body)
                     elif route == ['import']:
-                        result = b.import_torrent(body['hash'], body.get('automatic', True), body.get('platform'))
+                        result = b.import_torrent(body['hash'], body.get('automatic', True), body.get('platform'),
+                                                  body.get('rawDownload', False), body.get('keepPackages', False))
                     elif route == ['prepare']:
                         result = b.prepare(body['hash'], body.get('package'))
                     elif route == ['action']:
