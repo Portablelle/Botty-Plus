@@ -1,13 +1,13 @@
 {
   "schema": 1,
   "archive": "botty-native-source.tar.gz",
-  "size": 1191840024,
-  "sha256": "23fd29d96cc298e4b582b92020ec76babc206b5f081f4268d26390374bd125f0",
+  "size": 1191840238,
+  "sha256": "00c9b9ab4583ec58ba268a84c0e33bbeac21541e90ecfee35a2538115fed5362",
   "parts": [
     {
       "path": "source/native-source.part001",
       "size": 94371840,
-      "sha256": "9f03d07376cef91b5d7f42d3605db9c6db02827b5f18a2eab8fed0342e462517"
+      "sha256": "679767693f50ef4963076209caac2cb8cf10ebf9719fc140920da8204223ed49"
     },
     {
       "path": "source/native-source.part002",
@@ -66,8 +66,8 @@
     },
     {
       "path": "source/native-source.part013",
-      "size": 59377944,
-      "sha256": "909e28a734d1384d7cb70ebbf9b56ca036a1c3f5b3ec96beca09e7f0bf405611"
+      "size": 59378158,
+      "sha256": "a0bc950f920fec7eefe4924b23aa322594a0a3b9003d5409992791c29f9cefbc"
     }
   ]
 }

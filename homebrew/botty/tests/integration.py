@@ -268,19 +268,54 @@ with tempfile.TemporaryDirectory(prefix='botty-integration-') as directory:
         assert retained_image.exists()
         assert request('/api/move',{'id':retained_id})['status']=='moved'
         assert (root/'test-library/PPSA77777.exfat').read_bytes()==image.read_bytes()
-        # An FPKG member blocks local resume, even without a format in the title.
-        entries.append(dict(id=10,hashString='ab'*20,name='Unknown PS5 release',status=6,leftUntilDone=0,totalSize=3,downloadDir=str(complete),error=0,files=[dict(name='game.pkg',length=3,bytesCompleted=3)]))
+        # A known package cannot use local conversion, including an encoded magnet display name.
+        hash_='ab'*20
+        magnet='magnet:?xt=urn:btih:'+hash_+'&dn=Game%2E%46%50%4b%47'
+        rejected=request('/api/torrent',{'action':'add','magnet':magnet,'automatic':True},expected=400)
+        assert 'Server' in rejected['error'] and not (root/'automatic'/(hash_+'.json')).exists()
+        assert not any(c['method']=='load.start' and c['params'][1]==magnet for c in rpc.calls)
+        added=request('/api/torrent',{'action':'add','magnet':magnet,'automatic':True,'keepPackages':True})['torrent-added']
+        (complete/'game.pkg').write_bytes(b'pkg')
+        archive=(fixtures/'app.rar').read_bytes()
+        (complete/'mixed.rar').write_bytes(archive)
+        entries.append(dict(id=10,hashString=hash_,name='Unknown PS5 release',status=0,leftUntilDone=0,totalSize=3+len(archive),downloadDir=str(complete),error=0,files=[dict(name='game.pkg',length=3,bytesCompleted=3),dict(name='mixed.rar',length=len(archive),bytesCompleted=len(archive))]))
+        request('/api/torrent',{'id':added['id'],'action':'resume'})
+        task_path=root/'automatic'/(hash_+'.json')
         for _ in range(300):
-            blocked=next(t for t in request('/api/state')['torrents'] if t['hashString']=='ab'*20)
-            if blocked['status']==0: break
+            if json.loads(task_path.read_text())['status']=='download-only': break
             time.sleep(.05)
-        assert blocked['status']==0 and 'Server' in blocked['errorString'], (blocked, rpc.errors)
-        request('/api/torrent',{'id':blocked['id'],'action':'resume'},expected=400)
-        magnet='magnet:?xt=urn:btih:'+'7'*40
-        for suffix in ['&tr=https://fpkg.example/announce', '&dn=Folder+dump&tr=https://fpkg.example/announce', '&xs=https://example.test/game.fpkg', '&dn=Game.ffpkg']:
-            request('/api/torrent',{'action':'add','magnet':magnet+suffix,'automatic':False})
-        for suffix in ['&dn=Game.FPKG', '&dn=Game%2E%46%50%4b%47', '&dn=Game.pkg', '&dn=Folder&dn=Game+FPKG']:
-            request('/api/torrent',{'action':'add','magnet':magnet+suffix,'automatic':False},expected=400)
+        assert json.loads(task_path.read_text())['status']=='download-only'
+        state=request('/api/state')
+        package=next(t for t in state['torrents'] if t['hashString']==hash_)
+        assert package['status']==6 and package['error']==0 and (complete/'game.pkg').read_bytes()==b'pkg'
+        assert (complete/'mixed.rar').read_bytes()==archive
+        assert not any(j.get('torrentId')==added['id'] for j in state['jobs'])
+        request('/api/extract',{'id':added['id']},expected=400)
+
+        # rTorrent can discover package members after accepting a magnet with no format hint.
+        for late_hash, mode in [('cd'*20, {'automatic':True,'keepPackages':True}), ('ef'*20, {'automatic':False})]:
+            magnet='magnet:?xt=urn:btih:'+late_hash
+            late_id=request('/api/torrent',{'action':'add','magnet':magnet,'automatic':True})['torrent-added']['id']
+            member=late_hash[:2]+'.fpkg'
+            partial=complete/member
+            partial.write_bytes(b'pa')
+            entries.append(dict(id=late_id,hashString=late_hash,name='Untitled',status=4,leftUntilDone=3,totalSize=5,downloadDir=str(complete),files=[dict(name=member,length=5,bytesCompleted=2)]))
+            for _ in range(300):
+                late=next(t for t in request('/api/state')['torrents'] if t['id']==late_id)
+                if late['status']==0: break
+                time.sleep(.05)
+            assert late['status']==0 and late['leftUntilDone']==3 and 'Server' in late['errorString']
+            request('/api/torrent',{'id':late_id,'action':'resume'},expected=400)
+            assert request('/api/torrent',{'action':'add','magnet':magnet,**mode})['torrent-duplicate']['id']==late_id
+            task=json.loads((root/'automatic'/(late_hash+'.json')).read_text())
+            expected_status='waiting' if mode['automatic'] else 'download-only'
+            assert task['status']==expected_status and task['keepPackages']==mode.get('keepPackages',False)
+            late=next(t for t in request('/api/state')['torrents'] if t['id']==late_id)
+            assert late['status']==0 and late['error']==0 and partial.read_bytes()==b'pa'
+            request('/api/torrent',{'id':late_id,'action':'resume'})
+            late=next(t for t in request('/api/state')['torrents'] if t['id']==late_id)
+            assert late['status']==4 and late['leftUntilDone']==3
+            assert sum(c['method']=='load.start' and c['params'][1]==magnet for c in rpc.calls)==1
 
         rpc.assert_clean()
         assert request('/api/beta/shutdown',{'confirmed':True})['ok'] is True

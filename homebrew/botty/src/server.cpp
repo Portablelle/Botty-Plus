@@ -1,4 +1,5 @@
 #include "core.hpp"
+#include "content.hpp"
 #include "storage.hpp"
 #include "progress.hpp"
 #include "operations.hpp"
@@ -36,7 +37,7 @@
 #include <net/if.h>
 using namespace botty;
 #ifndef BOTTY_UI
-#define BOTTY_UI "/data/botty/manager/1.10.7/ui"
+#define BOTTY_UI "/data/botty/manager/1.10.10/ui"
 #endif
 #ifdef __PS5__
 // Run before C++ globals so loader/initialization failures leave a useful boundary.
@@ -235,7 +236,13 @@ void recoverJobs() {
           const auto disk=storage.get(job.value("storage","internal"),false);
           const auto final=disk.extracted/id;
           if(fs::is_directory(final)&&!fs::is_symlink(fs::symlink_status(final))){
-            const auto content=classify(final);if(content.value("kind","")!="unsupported"){job["content"]=content;job["status"]="ready";job["error"]="";job["phase"]="Prepared output recovered; waiting for Library publication";job["automatic"]=wasAutomatic;}
+            const auto content=classify(final,job.value("keepPackages",false));
+            const bool retained=content.value("retainedPackages",false);
+            if(retained||content.value("kind","")!="unsupported"){
+              job["content"]=content;job["status"]="ready";job["error"]="";
+              job["phase"]=retained?"Extracted PKG/FPKG files kept":"Prepared output recovered; waiting for Library publication";
+              job["automatic"]=wasAutomatic&&!retained;
+            }
           }
         }catch(...){}
         writeJson(entry.path(),job);
@@ -257,8 +264,10 @@ struct PreparationBusy:std::runtime_error {using std::runtime_error::runtime_err
 struct PreparationPlan {
   enum class Kind { rar, loose };
   Kind kind;fs::path source;std::string password;
+  bool keepPackages=false;
   bool loose()const{return kind==Kind::loose;}
 };
+fs::path automaticTaskPath(const std::string& hash,int id,bool isRemote){return paths.root/"automatic"/(isRemote?"remote-"+std::to_string(id)+".json":hash+".json");}
 void requirePreparationAdmission(){
   if(retiring)throw PreparationBusy("Botty is shutting down");
   try{nativeUpdater->requireAdmission();compressor.requireIdle();requireLibraryIdle();}catch(const std::runtime_error& e){throw PreparationBusy(e.what());}
@@ -325,6 +334,12 @@ json startExtraction(const json& request, bool automatic=false) {
     std::smatch part;if(std::regex_search(name,part,std::regex("\\.part([0-9]+)\\.rar$",std::regex::icase))&&std::stoul(part[1])!=1)throw std::runtime_error("Select part1.rar, not a continuation volume");
     plan.source=containedExisting(sourcePaths.complete,sourcePaths.complete/safeRelative(name));
     if(!fs::is_regular_file(plan.source))throw std::runtime_error("Archive is not a regular file");
+    try {
+      const auto hash=torrent.at("hashString").get<std::string>();
+      const auto task=json::parse(readText(automaticTaskPath(hash,id,torrent.value("remote",false)),16384));
+      plan.keepPackages=task.at("hash")==hash&&task.value("torrentId",id)==id
+        &&task.value("platform","ps5")=="ps5"&&task.value("keepPackages",false);
+    }catch(...){/* A manual download without an automatic task uses standard preparation. */}
   }
   // Check duplicate active or completed jobs; archives are never deleted by extraction.
   for(const auto& job:jobs)if(job.value("hash","")==torrent.at("hashString") && job.value("archive","")==name &&
@@ -343,7 +358,7 @@ json startExtraction(const json& request, bool automatic=false) {
     if(old.value("storage","internal")!=targetStorage)throw std::runtime_error("Resume on the original disk, or remove the partial extraction first");
     containedExisting(oldPaths.extracted,stage);if(plan.loose())throw std::runtime_error("Remove the interrupted preparation before trying again; downloads are kept");job=old;resuming=true;
   }
-  job["torrentId"]=id;job["status"]="extracting";job["phase"]=resuming?"Verifying existing files for resume":"Starting";
+  job["torrentId"]=id;job["keepPackages"]=plan.keepPackages;job["status"]="extracting";job["phase"]=resuming?"Verifying existing files for resume":"Starting";
   job["bytes"]=0;job["total"]=0;job["error"]="";job["extractionRate"]=0;job["eta"]=-1;
   return startPreparationWorker(job,
     [plan,resuming,sourceStorage,targetStorage,sourcePaths,selectedPaths,torrent](json& job,const Reporter& progress){
@@ -363,9 +378,12 @@ json startExtraction(const json& request, bool automatic=false) {
             publishExclusive(stage,final);
           }
         }
-        else extractRar(plan.source,stage,report,plan.password,[]{return cancelExtraction.load();},0,resuming);
+        else extractRar(plan.source,stage,report,plan.password,[]{return cancelExtraction.load();},0,resuming,{},plan.keepPackages);
         if(cancelExtraction||retiring)throw std::runtime_error("Preparation cancelled");
-        check();if(!plan.loose())fs::rename(stage,final);job["content"]=classify(final);job["status"]="ready";job["phase"]="Extraction verified";
+        check();if(!plan.loose())fs::rename(stage,final);job["content"]=classify(final,plan.keepPackages);job["status"]="ready";job["phase"]="Extraction verified";
+        if(job["content"].value("retainedPackages",false)){
+          job["automatic"]=false;job["phase"]="Extracted PKG/FPKG files kept";return;
+        }
         if(job.value("automatic",false)||plan.loose()){
           if(cancelExtraction||retiring)throw std::runtime_error("Preparation cancelled");
           publishJob(job);
@@ -533,20 +551,34 @@ json importEmulation(const json& body) {
  const auto kind=body.value("kind",std::string("auto"));if(kind!="auto")throw std::runtime_error("Switch content type is detected automatically; refresh the client and choose Analyze and import");
  return switchPreparation.start({{"entry",body.at("id")}},true);
 }
-// Only explicitly requested Prowlarr downloads enter this durable queue.
-fs::path automaticTaskPath(const std::string& hash,int id,bool isRemote){return paths.root/"automatic"/(isRemote?"remote-"+std::to_string(id)+".json":hash+".json");}
-json queueDownload(const std::string& method,const json& arguments,const std::string& selected="internal",bool automatic=true,const std::string& engine="rtorrent",const std::string& platform="ps5"){
+// Only explicitly requested downloads enter this durable queue.
+json queueDownload(const std::string& method,const json& arguments,const std::string& selected="internal",bool automatic=true,const std::string& engine="rtorrent",const std::string& platform="ps5",bool keepPackages=false){
   if(platform!="ps5"&&platform!="switch")throw std::runtime_error("Choose PS5 or Switch preparation");
   std::lock_guard<std::mutex> guard(lock);if(transferring||retiring)throw std::runtime_error("Wait for the storage transfer to finish");
   nativeUpdater->requireAdmission();
   const auto selectedPaths=storage.get(selected);
-  auto args=arguments;args["download-dir"]=selectedPaths.complete.string();args["storage"]=selected;args["engine"]=engine;args["automatic"]=automatic;args["platform"]=platform;
+  auto args=arguments;args["download-dir"]=selectedPaths.complete.string();args["storage"]=selected;args["engine"]=engine;args["automatic"]=automatic;args["platform"]=platform;args["keepPackages"]=keepPackages;
   auto result=rpc(method,args);
   auto torrent=result.contains("torrent-added")?result.at("torrent-added"):result.at("torrent-duplicate");
   auto hash=torrent.at("hashString").get<std::string>();
   if(!std::regex_match(hash,std::regex("[a-fA-F0-9]{40}")))throw std::runtime_error("Invalid torrent confirmation");
-  const bool isRemote=remote&&remote->contains(torrent.at("id"));auto file=automaticTaskPath(hash,torrent.at("id"),isRemote);
-  if(!result.contains("torrent-duplicate"))writeJson(file,{{"torrentId",torrent.at("id")},{"remote",isRemote},{"hash",hash},{"status",automatic?"waiting":"download-only"},{"storage",selected},{"platform",platform}});
+  const int id=torrent.at("id");
+  const bool isRemote=remote&&remote->contains(id);
+  const auto file=automaticTaskPath(hash,id,isRemote);
+  const auto status=automatic?"waiting":"download-only";
+  if(result.contains("torrent-duplicate")){
+    if(isRemote||platform!="ps5"||(automatic&&!keepPackages))return result;
+    const auto existing=getTorrent(id);
+    if(existing.at("hashString")==hash&&existing.value("packageConversionBlocked",false)){
+      auto task=json::parse(readText(file,16384));
+      task["status"]=status;
+      task["platform"]=platform;
+      task["keepPackages"]=keepPackages;
+      writeJson(file,task);
+    }
+  }else{
+    writeJson(file,{{"torrentId",id},{"remote",isRemote},{"hash",hash},{"status",status},{"storage",selected},{"platform",platform},{"keepPackages",keepPackages}});
+  }
   return result;
 }
 void automaticDownloads(){
@@ -559,7 +591,7 @@ void automaticDownloads(){
     }
     try{
       auto entries=torrents();
-      try{localBackend().enforcePackagePolicy(entries);}catch(...){}
+      localBackend().stopBlockedPackages(entries);
       {std::lock_guard<std::mutex> guard(lock);if(retiring||registeringLibrary||nativeUpdater->requested()||transferring||extracting||compressor.busy())continue;}
       for(const auto& file:fs::directory_iterator(paths.root/"automatic")){
         if(file.path().extension()!=".json")continue;
@@ -572,8 +604,13 @@ void automaticDownloads(){
         if(existing){task["status"]="tracked";writeJson(file.path(),task);continue;}
         for(const auto& torrent:entries){
           if(torrent.at("id")!=sourceId||torrent.at("hashString")!=task.at("hash")||torrent.value("leftUntilDone",1ULL)!=0||torrent.value("error",0)!=0||torrent.value("status",0)==1||torrent.value("status",0)==2)continue;
+          const bool switchRequested=task.value("platform",std::string("ps5"))=="switch";
+          if(!switchRequested&&task.value("keepPackages",false)&&
+              (torrent.value("remote",false)?torrent.value("packageKept",false):packageTorrent(torrent))){
+            task["status"]="download-only";writeJson(file.path(),task);break;
+          }
           const auto archives=archiveSets(torrent);
-          const bool switchContent=task.value("platform",std::string("ps5"))=="switch"||switchTorrent(torrent);
+          const bool switchContent=switchRequested||switchTorrent(torrent);
           if(switchContent)task["platform"]="switch";
           if(archives.size()>1&&!switchContent){
             json job={{"id",randomId()},{"torrentId",sourceId},{"hash",task.at("hash")},{"remote",torrent.value("remote",false)},{"name",torrent.at("name")},{"automatic",true},{"status","failed"},{"phase","Needs attention"},{"error","Multiple RAR sets found. Choose the archive to prepare."}};
@@ -771,7 +808,7 @@ int main(int argc,char** argv) {
     storage.init(paths,testMounts);storage.list();
     token=randomId();recoverJobs();compressor.init(paths,compressorPort,&storage,shadowPort);
     if(fs::exists(paths.root/"transfer.json")){transferState=json::parse(readText(paths.root/"transfer.json"));if(transferState.value("status","")=="running"||transferState.value("status","")=="uncertain"){transferState["status"]="uncertain";transferState["error"]="Interrupted file operation. Check retained files and the ShadowMount job before retrying.";transferring=true;auto& monitor=transferState.value("kind","")=="deletion"?operations:transfers;monitor.start(transferState.value("id",std::string("interrupted")),"Interrupted file operation",transferState.value("kind","")=="deletion"?"deletion":"transfer");monitor.progress(transferState);monitor.finish(false,transferState.at("error"));}}
-    writeJson(paths.root/"manager-process.json",{{"pid",getpid()},{"version","1.10.7"}});
+    writeJson(paths.root/"manager-process.json",{{"pid",getpid()},{"version","1.10.10"}});
     NativeTransaction::Config nativeConfig;
 #ifndef __PS5__
     nativeConfig.nativeRoot=paths.root/"native-test/PPSA99071";
@@ -781,7 +818,7 @@ int main(int argc,char** argv) {
     nativeTransaction=std::make_unique<NativeTransaction>(nativeConfig);
     InstallationUpdater::Config updaterConfig;
     updaterConfig.root=paths.root;
-    updaterConfig.managerVersion="1.10.7";
+    updaterConfig.managerVersion="1.10.10";
     updaterConfig.download=[](const std::string& file,size_t limit,const std::atomic<bool>& cancelled){return nativeDownload(file,limit,fs::path(uiDir).parent_path()/"cacert.pem",&cancelled);};
     updaterConfig.inspect=[]{installationAwaitHttpReady(httpReady,retiring);static Rtorrent engine(paths,rpcPort);return inspectInstallation(paths.root,engine);};
     updaterConfig.owns= [](const json& handoff){return installationHandoffOwned(paths.root,handoff,installationBootId());};
@@ -839,10 +876,10 @@ int main(int argc,char** argv) {
     });
     // Installed native clients require the original flat health contract.
     // Rest-mode details remain available in /api/rest-mode and /api/state.
-    server.Get("/health",[](const auto&,auto& res){reply(res,{{"app","Botty"},{"version","1.10.7"},{"titleId","BTTY00001"},{"apiVersion",1}});});
+    server.Get("/health",[](const auto&,auto& res){reply(res,{{"app","Botty"},{"version","1.10.10"},{"titleId","BTTY00001"},{"apiVersion",1}});});
     server.Get("/api/installation/status",[](const auto&,auto& res){
       const auto update=nativeUpdater->state();
-      reply(res,{{"app","Botty"},{"version","1.10.7"},{"titleId","BTTY00001"},{"apiVersion",1},{"updaterVersion","1.0.0"},{"pid",getpid()},{"updateQueued",nativeUpdater->requested()},{"updateTransaction",update.value("transaction","")},{"updaterThreadFinished",nativeUpdater->finished()}});
+      reply(res,{{"app","Botty"},{"version","1.10.10"},{"titleId","BTTY00001"},{"apiVersion",1},{"updaterVersion","1.0.0"},{"pid",getpid()},{"updateQueued",nativeUpdater->requested()},{"updateTransaction",update.value("transaction","")},{"updaterThreadFinished",nativeUpdater->finished()}});
     });
     server.Post("/api/installation/retire",[&](const auto& req,auto& res){
       const auto body=json::parse(req.body);
@@ -912,6 +949,13 @@ int main(int argc,char** argv) {
       result["compression"]=compressor.state();
       result["nativeUpdate"]=nativeUpdater->state();
       for(auto& job:result["jobs"]){const auto c=compressor.game(job.value("id",""));job["compression"]=c;if(c.value("status","")=="ready"){job["destination"]=c.at("output");job["storage"]=c.value("storage","internal");job["content"]["kind"]="compressed";}}
+      for(auto& job:result["jobs"]){
+        if(job.value("status","")!="ready"||!job.value("content",json::object()).value("retainedPackages",false))continue;
+        try{
+          const auto disk=storage.get(job.value("storage",std::string("internal")),false);
+          job["phase"]="PKG/FPKG files kept in "+(disk.extracted/job.at("id").get<std::string>()).string();
+        }catch(const std::exception&){job["phase"]="Connect the disk containing the retained PKG/FPKG files";}
+      }
       result["catalogArtworkSupported"]=true;
       std::set<std::string> owned;
       for(const auto& item:result["torrents"])if(!item.value("remoteCandidate",false))owned.insert(Search::gameKey(item.value("name","")));
@@ -942,7 +986,7 @@ int main(int argc,char** argv) {
       else res.set_content(data,"application/octet-stream");
     });
     server.Post("/api/explore",[](const auto& req,auto& res){std::lock_guard<std::mutex> guard(lock);nativeUpdater->requireAdmission();const auto sort=json::parse(req.body).at("sort").template get<std::string>();if(sort.empty())throw std::runtime_error("Choose an Explore sort");explore.start(paths,"PS5",sort,json::parse(req.body).value("refresh",false));reply(res,{{"ok",true}},202);});
-    server.Post("/api/explore/add",[](const auto& req,auto& res){std::lock_guard<std::mutex> guard(lock);nativeUpdater->requireAdmission();const auto body=json::parse(req.body);const auto selected=body.value("storage","internal");storage.get(selected);const bool automatic=body.value("automatic",true);const auto engine=selectedDownloadEngine(body);const auto platform=body.value("platform",std::string("ps5"));explore.add(paths,body.at("id").template get<std::string>(),[selected,automatic,engine,platform](const std::string& method,const json& args){return queueDownload(method,args,selected,automatic,engine,platform);});reply(res,{{"ok",true}},202);});
+    server.Post("/api/explore/add",[](const auto& req,auto& res){std::lock_guard<std::mutex> guard(lock);nativeUpdater->requireAdmission();const auto body=json::parse(req.body);const auto selected=body.value("storage","internal");storage.get(selected);const bool automatic=body.value("automatic",true);const auto engine=selectedDownloadEngine(body);const auto platform=body.value("platform",std::string("ps5"));explore.add(paths,body.at("id").template get<std::string>(),[selected,automatic,engine,platform,keepPackages=body.value("keepPackages",false)](const std::string& method,const json& args){return queueDownload(method,args,selected,automatic,engine,platform,keepPackages);});reply(res,{{"ok",true}},202);});
     server.Post("/api/emulation/import",[](const auto& req,auto& res){reply(res,importEmulation(json::parse(req.body)),202);});
     server.Post("/api/emulation/home",[](const auto& req,auto& res){
       std::lock_guard<std::mutex> guard(lock);nativeUpdater->requireAdmission();
@@ -958,7 +1002,7 @@ int main(int argc,char** argv) {
       reply(res,{{"ok",true},{"launchPath",path},{"engine","embedded-eden"}});
     });
     server.Post("/api/search",[](const auto& req,auto& res){std::lock_guard<std::mutex> guard(lock);nativeUpdater->requireAdmission();search.start(paths,json::parse(req.body).at("query").template get<std::string>());reply(res,{{"ok",true}},202);});
-    server.Post("/api/search/add",[](const auto& req,auto& res){std::lock_guard<std::mutex> guard(lock);nativeUpdater->requireAdmission();const auto body=json::parse(req.body);const auto selected=body.value("storage","internal");storage.get(selected);const bool automatic=body.value("automatic",true);const auto engine=selectedDownloadEngine(body);const auto platform=body.value("platform",std::string("ps5"));search.add(paths,body.at("id").template get<std::string>(),[selected,automatic,engine,platform](const std::string& method,const json& args){return queueDownload(method,args,selected,automatic,engine,platform);});reply(res,{{"ok",true}},202);});
+    server.Post("/api/search/add",[](const auto& req,auto& res){std::lock_guard<std::mutex> guard(lock);nativeUpdater->requireAdmission();const auto body=json::parse(req.body);const auto selected=body.value("storage","internal");storage.get(selected);const bool automatic=body.value("automatic",true);const auto engine=selectedDownloadEngine(body);const auto platform=body.value("platform",std::string("ps5"));search.add(paths,body.at("id").template get<std::string>(),[selected,automatic,engine,platform,keepPackages=body.value("keepPackages",false)](const std::string& method,const json& args){return queueDownload(method,args,selected,automatic,engine,platform,keepPackages);});reply(res,{{"ok",true}},202);});
     server.Post("/api/torrent",[](const auto& req,auto& res){
       auto body=json::parse(req.body);const auto action=body.at("action").template get<std::string>();
       if(action=="add") {
@@ -966,11 +1010,11 @@ int main(int argc,char** argv) {
           if(body.contains("magnet"))throw std::runtime_error("Choose a magnet link or a torrent file");
           const auto metainfo=body.at("metainfo").template get<std::string>();
           if(metainfo.empty()||metainfo.size()>1398104)throw std::runtime_error("Torrent files must be between 1 byte and 1 MiB");
-          reply(res,queueDownload("torrent-add",{{"metainfo",metainfo}},body.value("storage","internal"),body.value("automatic",false),body.value("engine",std::string("rtorrent")),body.value("platform",std::string("ps5"))));return;
+          reply(res,queueDownload("torrent-add",{{"metainfo",metainfo}},body.value("storage","internal"),body.value("automatic",false),body.value("engine",std::string("rtorrent")),body.value("platform",std::string("ps5")),body.value("keepPackages",false)));return;
         }
         const auto magnet=body.at("magnet").template get<std::string>();
         if(magnet.rfind("magnet:?",0)!=0 || magnet.size()>16384)throw std::runtime_error("Enter a valid magnet link");
-        reply(res,queueDownload("torrent-add",{{"filename",magnet}},body.value("storage","internal"),body.value("automatic",false),body.value("engine",std::string("rtorrent")),body.value("platform",std::string("ps5"))));return;
+        reply(res,queueDownload("torrent-add",{{"filename",magnet}},body.value("storage","internal"),body.value("automatic",false),body.value("engine",std::string("rtorrent")),body.value("platform",std::string("ps5")),body.value("keepPackages",false)));return;
       }
       if(transferring)throw std::runtime_error("Wait for the storage transfer to finish");
       const int id=body.at("id").template get<int>();
@@ -1039,9 +1083,9 @@ int main(int argc,char** argv) {
       const auto selected=body.value("storage",std::string("internal"));auto selectedPaths=storage.get(selected);
       std::string detected="ps5";for(const auto& candidate:torrents())if(candidate.at("hashString")==hash&&switchTorrent(candidate)){detected="switch";break;}
       const auto platform=body.value("platform",detected);if(platform!="switch"&&platform!="ps5")throw std::runtime_error("Invalid preparation platform");
-      json arguments={{"download-dir",selectedPaths.complete.string()},{"storage",selected},{"platform",platform},{"automatic",body.value("automatic",true)}};if(body.contains("parallelConnections"))arguments["parallelConnections"]=body.at("parallelConnections");
+      json arguments={{"download-dir",selectedPaths.complete.string()},{"storage",selected},{"platform",platform},{"automatic",body.value("automatic",true)},{"keepPackages",body.value("keepPackages",false)}};if(body.contains("parallelConnections"))arguments["parallelConnections"]=body.at("parallelConnections");
       const auto result=remote->add(hash,arguments,true);
-      if(result.contains("torrent-added"))writeJson(automaticTaskPath(hash,result.at("torrent-added").at("id"),true),{{"torrentId",result.at("torrent-added").at("id")},{"remote",true},{"hash",hash},{"status",body.value("automatic",true)?"waiting":"download-only"},{"storage",selected},{"platform",platform}});
+      if(result.contains("torrent-added"))writeJson(automaticTaskPath(hash,result.at("torrent-added").at("id"),true),{{"torrentId",result.at("torrent-added").at("id")},{"remote",true},{"hash",hash},{"status",body.value("automatic",true)?"waiting":"download-only"},{"storage",selected},{"platform",platform},{"keepPackages",arguments.at("keepPackages")}});
       reply(res,result,202);
     });
     server.Post("/api/extract",[](const auto& req,auto& res){

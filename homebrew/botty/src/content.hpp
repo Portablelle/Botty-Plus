@@ -11,7 +11,7 @@ inline bool packageTorrent(const json& torrent) {
   for(const auto& f:torrent.value("files",json::array()))if(packageName(f.at("name")))return true;
   return false;
 }
-inline const char* packagePolicyMessage(){return "PKG/FPKG downloads are not supported on PS5. Choose Server for conversion to exFAT.";}
+inline const char* packagePolicyMessage(){return "PKG/FPKG preparation requires Server. Choose Download only to keep the original files.";}
 inline std::vector<std::string> archiveSets(const json& torrent) {
   std::vector<std::string> result;
   for(const auto& f:torrent.at("files")){
@@ -24,7 +24,7 @@ inline std::vector<std::string> archiveSets(const json& torrent) {
 }
 // Announcements are hints, not executable instructions or proof of a format.
 inline std::string releaseFormatHint(const std::string& name,const std::string& nfo={}) {
-  if(packageName(name))return "FPKG announced; Server required";
+  if(packageName(name))return "FPKG announced; download as-is or convert on Server";
   const auto notes=asciiLower(nfo);
   if(notes.find("file/folder format")!=std::string::npos||notes.find("folder dump")!=std::string::npos)return "Folder announced in NFO; content not yet confirmed";
   const auto lower=asciiLower(name);

@@ -191,11 +191,26 @@ with tempfile.TemporaryDirectory() as tmp:
         assert any(c['method'] == 'load.start' and c['params'][1] == magnet for c in rpc.calls)
         local_entries.append({'id': 1, 'hashString': choice_hash, 'name': 'Local engine choice', 'status': 0, 'leftUntilDone': 1, 'totalSize': 32, 'downloadDir': str(data / 'downloads/complete'), 'files': [{'name': 'game.rar', 'length': 32, 'bytesCompleted': 0}]})
         assert api('/api/torrent', {'action': 'add', 'magnet': magnet, 'engine': 'rtorrent', 'automatic': False})['torrent-duplicate']['id'] == local_choice
-        remote_choice = api('/api/torrent', {'action': 'add', 'magnet': magnet, 'engine': 'qbittorrent', 'automatic': False})['torrent-added']['id']
+        remote_choice = api('/api/torrent', {'action': 'add', 'magnet': magnet, 'engine': 'qbittorrent', 'automatic': True, 'keepPackages': True})['torrent-added']['id']
         assert remote_choice >= 1000000000 and choice_hash in bridge.owned
         assert json.loads((data / 'automatic' / (choice_hash + '.json')).read_text())['remote'] is False
-        assert json.loads((data / 'automatic' / ('remote-' + str(remote_choice) + '.json')).read_text())['remote'] is True
+        package_task = data / 'automatic' / ('remote-' + str(remote_choice) + '.json')
+        assert json.loads(package_task.read_text())['remote'] is True
+        source = Path(rows[choice_hash][0]['save_path'])
+        source.mkdir()
+        (source / 'Game.FPKG').write_bytes(b'original package')
+        shutil.copytree(sources / 'app', source / 'mixed-app')
+        members = ('Game.FPKG', 'mixed-app/eboot.bin', 'mixed-app/sce_sys/param.json')
+        rows[choice_hash][1][:] = [{'name': name, 'size': (source / name).stat().st_size, 'index': index}
+                                   for index, name in enumerate(members)]
+        paused[choice_hash] = False
+        wait(lambda: json.loads(package_task.read_text())['status'] == 'download-only')
+        state = api('/api/state')
+        for name in members:
+            assert (data / 'downloads/complete' / choice_hash / name).read_bytes() == (source / name).read_bytes()
+        assert not any(j.get('torrentId') == remote_choice for j in state['jobs'])
         api('/api/torrent', {'id': remote_choice, 'action': 'remove-data', 'confirmed': True})
+        assert (source / 'Game.FPKG').read_bytes() == b'original package'
         local_entries.clear(); rows.pop(choice_hash); paused.pop(choice_hash); bridge.owned.pop(choice_hash)
         for engine in ['unexpected', 'rtorrent']:
             backend_offline[0] = engine == 'rtorrent'
@@ -322,7 +337,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert (published / 'Game PS5/a space.RAR').read_bytes() == payload
         local_movie = data / 'downloads/complete/local-movie.mkv'; local_movie.write_bytes(b'movie')
         local_entries.append({'id': 1, 'hashString': folder, 'name': 'Local hash match', 'status': 0, 'error': 0, 'leftUntilDone': 0, 'totalSize': 5, 'downloadDir': str(data / 'downloads/complete'), 'files': [{'name': 'local-movie.mkv', 'length': 5, 'bytesCompleted': 5}]})
-        folder_id = api('/api/remote/import', {'hash': folder, 'automatic': True})['torrent-added']['id']
+        folder_id = api('/api/remote/import', {'hash': folder, 'automatic': True, 'keepPackages': True})['torrent-added']['id']
         assert blocked_folder.wait(15)
         time.sleep(POLL_SECONDS * 4)  # Give automatic preparation several complete polling cycles.
         task = json.loads((data / 'automatic' / ('remote-' + str(folder_id) + '.json')).read_text())

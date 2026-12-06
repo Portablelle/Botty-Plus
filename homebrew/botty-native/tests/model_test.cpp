@@ -686,7 +686,10 @@ int main() {
         // One Get game sheet: source, install-on and after-download rows, button focused.
         Workflow w;w.grab(game,c);assert(w.panel==Workflow::Panel::sheet&&w.rowCount==3&&w.focus==3);
         assert(w.command.automatic&&std::string_view(w.command.storage.data())=="internal");
-        w.press(Buttons::up,c,false);w.press(Buttons::right,c,false);assert(!w.command.automatic);
+        w.press(Buttons::up,c,false);w.press(Buttons::right,c,false);assert(w.command.automatic&&w.command.keepPackages);
+        char formatBody[512];size_t formatSize=0;assert(encodeCommand(w.command,formatBody,sizeof(formatBody),formatSize));
+        assert(std::string_view(formatBody).find("\"keepPackages\":true")!=std::string_view::npos);
+        w.press(Buttons::right,c,false);assert(!w.command.automatic);
         w.press(Buttons::up,c,false);w.press(Buttons::right,c,false);assert(w.command.storage==c.storage[1].id);
         w.press(Buttons::right,c,false);assert(w.command.storage==c.storage[1].id); // Last disk: no wrap.
         w.press(Buttons::down,c,false);w.press(Buttons::down,c,false);assert(w.focus==3);

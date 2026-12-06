@@ -47,13 +47,15 @@ with tempfile.TemporaryDirectory(prefix='botty-storage-http-') as tmp:
    try:token=request('/api/bootstrap')['token'];break
    except urllib.error.URLError:time.sleep(.05)
   state=request('/api/state');external=state['storage'][1]['id'];assert state['storageSupported'] and state['storage'][1]['freeBytes']>0
-  # Explicit download-only and full-auto enrollment, per-torrent directory.
+  # Explicit download-only and auto keep-package enrollment, per-torrent directory.
   for digit,automatic,storage in [('2',False,external),('3',True,external),('4',False,'internal')]:
-   request('/api/torrent',dict(action='add',magnet='magnet:?xt=urn:btih:'+digit*40,storage=storage,automatic=automatic))
+   request('/api/torrent',dict(action='add',magnet='magnet:?xt=urn:btih:'+digit*40,storage=storage,automatic=automatic,keepPackages=automatic))
    task=json.loads((root/'automatic'/ (digit*40+'.json')).read_text());assert task['storage']==storage and (task['status']=='waiting')==automatic
   # Uploaded metadata follows the same storage, enrollment and catalog pipeline.
-  info=b'd6:lengthi123e4:name10:upload.rar12:piece lengthi16384e6:pieces20:12345678901234567890e'
+  info=b'd6:lengthi123e4:name11:upload.fpKg12:piece lengthi16384e6:pieces20:12345678901234567890e'
   metadata=b'd4:info'+info+b'e';encoded=base64.b64encode(metadata).decode();uploaded_hash=hashlib.sha1(info).hexdigest()
+  rejected=request('/api/torrent',dict(action='add',metainfo=encoded,storage=external,automatic=True),400)
+  assert 'Server' in rejected['error'] and not (root/'rtorrent/state/incoming'/(uploaded_hash+'.torrent')).exists()
   request('/api/torrent',dict(action='add',metainfo=encoded,storage=external,automatic=False))
   uploaded=next(t for t in request('/api/state')['torrents'] if t['hashString']==uploaded_hash)
   assert uploaded['downloadDir']==str(usb/'botty/downloads/complete') and uploaded['status']!=0
@@ -62,11 +64,45 @@ with tempfile.TemporaryDirectory(prefix='botty-storage-http-') as tmp:
   request('/api/torrent',dict(action='add',metainfo=base64.b64encode(b'invalid').decode()),400)
   request('/api/torrent',dict(action='add',metainfo=encoded,magnet='magnet:?xt=urn:btih:'+'5'*40),400)
   assert entries[1]['downloadDir']==str(usb/'botty/downloads/complete')
-  auto=usb/'botty/downloads/complete/auto.rar';single(auto,[('Auto/sce_sys/param.json',b'{"titleId":"PPSA12346"}'),('Auto/eboot.bin',b'auto game')]);n=auto.stat().st_size
+  auto=usb/'botty/downloads/complete/auto.rar';single(auto,[('Auto/sce_sys/param.json',b'{"titleId":"PPSA12346"}'),('Auto/eboot.bin',b'auto game'),('Auto/extras/update.pkg',b'original package')]);n=auto.stat().st_size
   entries[2].update(name='auto.rar',status=6,leftUntilDone=0,totalSize=n,files=[dict(name='auto.rar',length=n,bytesCompleted=n)])
   autoState=until(lambda s:any(j.get('automatic') and j['status']=='moved' for j in s['jobs']))
   autoJob=next(j for j in autoState['jobs'] if j.get('automatic'));assert autoJob['storage']==external and autoJob['destination'].startswith(str(usb/'homebrew'))
+  assert (pathlib.Path(autoJob['destination'])/'extras/update.pkg').read_bytes()==b'original package'
   assert auto.exists() and not (root/'test-library/PPSA12346-app').exists()
+  raw_hash='6'*40
+  raw_id=request('/api/torrent',dict(action='add',magnet='magnet:?xt=urn:btih:'+raw_hash,
+                                    storage=external,automatic=True,keepPackages=True))['torrent-added']['id']
+  raw=usb/'botty/downloads/complete/archive.rar'
+  single(raw,[('original.fpkg',b'package only')]);n=raw.stat().st_size
+  next(t for t in entries if t['hashString']==raw_hash).update(name=raw.name,status=6,leftUntilDone=0,totalSize=n,
+                                                               files=[dict(name=raw.name,length=n,bytesCompleted=n)])
+  raw_state=until(lambda s:any(j.get('torrentId')==raw_id and j['status']=='ready' for j in s['jobs']))
+  raw_job=next(j for j in raw_state['jobs'] if j.get('torrentId')==raw_id)
+  assert raw_job['content']['retainedPackages'] and not raw_job['automatic'] and not raw_job['error']
+  assert (usb/'botty/extracted'/raw_job['id']/'original.fpkg').read_bytes()==b'package only' and raw.exists()
+  mixed_hash='7'*40
+  mixed_id=request('/api/torrent',dict(action='add',magnet='magnet:?xt=urn:btih:'+mixed_hash,
+                                      storage=external,automatic=True,keepPackages=True))['torrent-added']['id']
+  mixed=usb/'botty/downloads/complete/mixed.rar'
+  single(mixed,[('Game/sce_sys/param.json',b'{"titleId":"PPSA12349"}'),('Game/eboot.bin',b'game'),('update.pkg',b'companion')]);n=mixed.stat().st_size
+  next(t for t in entries if t['hashString']==mixed_hash).update(name=mixed.name,status=6,leftUntilDone=0,totalSize=n,
+                                                                   files=[dict(name=mixed.name,length=n,bytesCompleted=n)])
+  mixed_state=until(lambda s:any(j.get('torrentId')==mixed_id and j['status']=='ready' for j in s['jobs']))
+  mixed_job=next(j for j in mixed_state['jobs'] if j.get('torrentId')==mixed_id)
+  kept=usb/'botty/extracted'/mixed_job['id']
+  assert mixed_job['content']['retainedPackages'] and not mixed_job['automatic'] and str(kept) in mixed_job['phase']
+  assert not (usb/'homebrew/PPSA12349-app').exists() and (kept/'update.pkg').read_bytes()==b'companion'
+  moved_state=transfer(dict(kind='job',id=mixed_job['id'],storage='internal'))
+  moved_job=next(j for j in moved_state['jobs'] if j['id']==mixed_job['id'])
+  assert not kept.exists() and str(kept) not in moved_job['phase']
+  kept=root/'extracted'/mixed_job['id']
+  assert str(kept) in moved_job['phase'] and (kept/'update.pkg').read_bytes()==b'companion'
+  request('/api/move',dict(id=mixed_job['id']),400)
+  kept_package=root/'update.pkg'
+  (kept/'update.pkg').rename(kept_package)
+  assert request('/api/move',dict(id=mixed_job['id']))['status']=='moved'
+  assert kept_package.read_bytes()==b'companion' and mixed.exists()
   transfer(dict(kind='torrent',id=1,storage=external));assert not (complete/'app.rar').exists();assert (usb/'botty/downloads/complete/app.rar').read_bytes()==(fixtures/'app.rar').read_bytes();assert entries[0]['status']==0
   # Extract directly to external; then relocate verified extraction back and forth.
   job=request('/api/extract',dict(id=1,archive='app.rar',storage=external),202)

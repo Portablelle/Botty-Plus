@@ -60,6 +60,16 @@ class Rtorrent {
     if(ids.contains(hash))return ids.at(hash).get<int>();
     ids[hash]=next;writeJson(path,ids);return next;
   }
+  bool awaitingLocalConversion(const std::string& hash,int id) const {
+    const auto path=paths_.root/"automatic"/(hash+".json");
+    try {
+      if(!fs::exists(path))return false;
+      const auto task=json::parse(readText(path,16384));
+      return task.value("status","")=="waiting"&&!task.value("remote",false)
+        &&task.value("hash","")==hash&&task.value("torrentId",id)==id
+        &&task.value("platform","ps5")=="ps5"&&!task.value("keepPackages",false);
+    }catch(...){return false;}
+  }
   json list() {
     auto rows=call("d.multicall",{"","main","d.hash=","d.name=","d.is_active=","d.complete=","d.left_bytes=","d.size_bytes=","d.down.rate=","d.up.rate=","d.directory=","d.is_multi_file=","d.hashing=","d.is_hash_checked=","d.message=","d.peers_connected="});
     json result=json::array();
@@ -84,9 +94,10 @@ class Rtorrent {
       }
       int receiving=0,sending=0;
       for(const auto& peer:call("p.multicall",{hash,"","p.down_rate=","p.up_rate="})){receiving+=peer[0].get<uint64_t>()>0;sending+=peer[1].get<uint64_t>()>0;}
-      auto error=row[12].get<std::string>();
-      if(packageTorrent({{"name",name},{"files",files}}))error=packagePolicyMessage();
-      result.push_back({{"id",identity(hash)},{"hashString",hash},{"name",name},{"status",status},{"percentDone",total?double(total-left)/total:0.0},{"leftUntilDone",left},{"totalSize",total},{"sizeWhenDone",total},{"eta",eta},{"downloadDir",base.string()},{"rateDownload",rate},{"rateUpload",row[7]},{"error",error.empty()?0:1},{"errorString",error},{"files",files},{"peersConnected",row[13]},{"peersSendingToUs",receiving},{"peersGettingFromUs",sending}});
+      const int id=identity(hash);
+      const bool blocked=awaitingLocalConversion(hash,id)&&packageTorrent({{"name",name},{"files",files}});
+      auto error=blocked?std::string(packagePolicyMessage()):row[12].get<std::string>();
+      result.push_back({{"id",id},{"hashString",hash},{"name",name},{"status",status},{"percentDone",total?double(total-left)/total:0.0},{"leftUntilDone",left},{"totalSize",total},{"sizeWhenDone",total},{"eta",eta},{"downloadDir",base.string()},{"rateDownload",rate},{"rateUpload",row[7]},{"error",error.empty()?0:1},{"errorString",error},{"packageConversionBlocked",blocked},{"files",files},{"peersConnected",row[13]},{"peersSendingToUs",receiving},{"peersGettingFromUs",sending}});
     }
     for(auto it=estimates_.begin();it!=estimates_.end();)if(!present.count(it->first))it=estimates_.erase(it);else ++it;
     return result;
@@ -99,9 +110,30 @@ class Rtorrent {
     if(kind=='l'||kind=='d') {json out=kind=='l'?json::array():json::object();while(at<data.size()&&data[at]!='e'){if(kind=='l')out.push_back(bdecode(data,at,depth+1));else{auto key=bdecode(data,at,depth+1).get<std::string>();if(out.contains(key))throw std::runtime_error("Duplicate torrent key");out[key]=bdecode(data,at,depth+1);}}if(at>=data.size())throw std::runtime_error("Truncated torrent");++at;return out;}
     --at;auto colon=data.find(':',at);if(colon==std::string::npos||colon-at>10)throw std::runtime_error("Invalid torrent string");auto digits=data.substr(at,colon-at);if(!std::regex_match(digits,std::regex("0|[1-9][0-9]*")))throw std::runtime_error("Invalid torrent length");size_t length=std::stoull(digits);at=colon+1;if(length>data.size()-at)throw std::runtime_error("Truncated torrent string");auto value=data.substr(at,length);at+=length;return value;
   }
-  static std::string metadataHash(const std::string& data) {
+  static std::string metadataHash(const std::string& data,bool rejectPackages=false) {
     if(data.empty()||data[0]!='d')throw std::runtime_error("Invalid torrent");size_t at=1,start=0,end=0;
-    while(at<data.size()&&data[at]!='e'){auto key=bdecode(data,at).get<std::string>();size_t begin=at;auto value=bdecode(data,at);if(key=="info"){if(start)throw std::runtime_error("Duplicate info");start=begin;end=at;auto name=value.at("name").get<std::string>();if(safeRelative(name).has_parent_path())throw std::runtime_error("Invalid torrent name");if(value.contains("files"))for(const auto& f:value.at("files")){fs::path member;for(const auto& part:f.at("path")){auto p=safeRelative(part.get<std::string>());if(p.has_parent_path())throw std::runtime_error("Invalid torrent component");member/=p;}safeRelative(member.string());}}}
+    while(at<data.size()&&data[at]!='e'){
+      auto key=bdecode(data,at).get<std::string>();size_t begin=at;auto value=bdecode(data,at);
+      if(key!="info")continue;
+      if(start)throw std::runtime_error("Duplicate info");
+      start=begin;end=at;
+      const auto name=value.at("name").get<std::string>();
+      if(safeRelative(name).has_parent_path())throw std::runtime_error("Invalid torrent name");
+      if(rejectPackages&&(packageName(name)||packageName(value.value("name.utf-8",std::string{}))))throw std::runtime_error(packagePolicyMessage());
+      for(const auto& f:value.value("files",json::array())){
+        fs::path member;
+        for(const auto& part:f.at("path")){
+          const auto component=part.get<std::string>();const auto p=safeRelative(component);
+          if(p.has_parent_path())throw std::runtime_error("Invalid torrent component");
+          if(rejectPackages&&packageName(component))throw std::runtime_error(packagePolicyMessage());
+          member/=p;
+        }
+        safeRelative(member.string());
+        if(rejectPackages)for(const auto& part:f.value("path.utf-8",json::array())){
+          if(packageName(part.get<std::string>()))throw std::runtime_error(packagePolicyMessage());
+        }
+      }
+    }
     if(!start||at+1!=data.size()||data[at]!='e')throw std::runtime_error("Invalid torrent metadata");
     sha1_context context;uint32 digest[5];sha1_init(&context);sha1_process(&context,reinterpret_cast<const byte*>(data.data()+start),end-start);sha1_done(&context,digest);
     char hash[41];for(int i=0;i<5;++i)snprintf(hash+8*i,9,"%08x",digest[i]);return hash;
@@ -136,11 +168,13 @@ public:
     if(source.size()>16384||!std::regex_search(source,match,std::regex("^magnet:\\?.*xt=urn:btih:([a-fA-F0-9]{40})(?:&|$)")))throw std::runtime_error("A v1 magnet with a hexadecimal info hash is required");
     return lower(match[1]);
   }
-  void enforcePackagePolicy(const json& items) {
-    std::lock_guard<std::mutex> guard(mutex_);applyPolicy();
-    for(const auto& item:items)if(!item.value("remote",false)&&item.value("status",0)!=0&&packageTorrent(item)){
-      // One failed stop must not hide other torrents or block remote preparation.
-      try{call("d.stop",json::array({item.at("hashString")}));}catch(...){}
+  void stopBlockedPackages(const json& items) {
+    std::lock_guard<std::mutex> guard(mutex_);
+    for(const auto& item:items)if(item.value("packageConversionBlocked",false)&&item.value("status",0)!=0){
+      const auto hash=item.at("hashString").get<std::string>();
+      if(!awaitingLocalConversion(hash,item.at("id")))continue;
+      // A failure to stop one torrent must not delay the rest of the queue.
+      try{call("d.stop",{hash});call("session.save");}catch(...){}
     }
   }
   json installationRpc(const std::string& method,const json& params=json::array({""})) {
@@ -155,16 +189,16 @@ public:
     if(method=="session-get"){auto version=call("system.client_version");return {{"version",version},{"incomplete-dir-enabled",false},{"download-dir",paths_.complete.string()}};}
     if(method=="torrent-get")return {{"torrents",list()}};
     if(method=="torrent-add") {
+      const bool rejectPackages=args.value("platform","ps5")=="ps5"&&args.value("automatic",false)&&!args.value("keepPackages",false);
       std::string hash,source;
       if(args.contains("metainfo")) {
-        auto data=decode64(args.at("metainfo"));hash=metadataHash(data);size_t at=0;const auto info=bdecode(data,at).at("info");
-        if(packageName(info.value("name",std::string{}))||packageName(info.value("name.utf-8",std::string{})))throw std::runtime_error(packagePolicyMessage());
-        for(const auto& f:info.value("files",json::array()))for(const auto* key:{"path","path.utf-8"})for(const auto& part:f.value(key,json::array()))if(packageName(part.get<std::string>()))throw std::runtime_error(packagePolicyMessage());auto path=paths_.root/"rtorrent/state/incoming"/(hash+".torrent");
+        auto data=decode64(args.at("metainfo"));hash=metadataHash(data,rejectPackages);
+        auto path=paths_.root/"rtorrent/state/incoming"/(hash+".torrent");
         std::ofstream output(path,std::ios::binary|std::ios::trunc);output.write(data.data(),data.size());output.close();if(!output)throw std::runtime_error("Cannot save torrent metadata");source=path.string();
       } else {
         source=args.at("filename").get<std::string>();std::smatch match;
         if(source.size()>16384||!std::regex_search(source,match,std::regex("^magnet:\\?.*xt=urn:btih:([a-fA-F0-9]{40})(?:&|$)")))throw std::runtime_error("A v1 magnet with a hexadecimal info hash is required");hash=lower(match[1]);
-        if(packageMagnetName(source))throw std::runtime_error(packagePolicyMessage());
+        if(rejectPackages&&packageMagnetName(source))throw std::runtime_error(packagePolicyMessage());
       }
       bool duplicate=false;for(const auto& item:list())if(item.at("hashString")==hash)duplicate=true;
       if(!duplicate){
@@ -178,9 +212,11 @@ public:
     const auto items=list();
     for(const auto& id:args.at("ids")) {
       std::string hash;
-      for(const auto& item:items)if((id.is_number_integer()&&item.at("id")==id)||(id.is_string()&&item.at("hashString")==lower(id.get<std::string>())))hash=item.at("hashString");
+      for(const auto& item:items)if((id.is_number_integer()&&item.at("id")==id)||(id.is_string()&&item.at("hashString")==lower(id.get<std::string>()))){
+        if((method=="torrent-start"||method=="torrent-start-now")&&item.value("packageConversionBlocked",false))throw std::runtime_error(packagePolicyMessage());
+        hash=item.at("hashString");
+      }
       if(hash.empty())throw std::runtime_error("Torrent no longer exists");
-      if(method=="torrent-start"||method=="torrent-start-now")for(const auto& item:items)if(item.at("hashString")==hash&&packageTorrent(item))throw std::runtime_error(packagePolicyMessage());
       if(method=="torrent-stop")call("d.stop",{hash});
       else if(method=="torrent-start"||method=="torrent-start-now") {
         call("d.start",{hash});

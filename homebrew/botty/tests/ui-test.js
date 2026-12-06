@@ -90,10 +90,13 @@ async function render(task){
  vm.runInContext("tab='all';processingTasks=[];",context);
  vm.runInContext("state={storage:[{id:'internal',label:'PS5',available:true,freeBytes:1e9}],remoteDownloads:{enabled:true}};chooseStorage('internal','download',choice=>{selectedChoice=choice;});",context);
  assert.equal(elements.get('engine-choice').options.length,2);
- elements.get('engine-choice').value='qbittorrent';vm.runInContext('modalAction()',context);
+ elements.get('engine-choice').value='qbittorrent';elements.get('process-choice').value='keep-packages';vm.runInContext('modalAction()',context);
  assert.equal(context.selectedChoice.engine,'qbittorrent');
+ assert.equal(context.selectedChoice.automatic,true);
+ assert.equal(context.selectedChoice.keepPackages,true);
  vm.runInContext("chooseStorage('internal','download',choice=>{selectedChoice=choice;});modalAction();",context);
  assert.equal(context.selectedChoice.engine,'rtorrent');
+ assert.equal(context.selectedChoice.keepPackages,false);
  vm.runInContext("chooseStorage('internal','import',choice=>{selectedChoice=choice;});modalAction();",context);
  assert(!('engine' in context.selectedChoice));
  vm.runInContext("state.remoteDownloads.enabled=false;chooseStorage('internal','download',()=>{});",context);

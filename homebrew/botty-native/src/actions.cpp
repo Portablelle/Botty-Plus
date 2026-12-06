@@ -62,6 +62,7 @@ bool encodeCommand(const Command& cmd,char* out,std::size_t capacity,std::size_t
  if(cmd.storage[0]&&cmd.operation!=Operation::nativeUpdate&&cmd.operation!=Operation::checkNativeUpdate){append(",\"storage\":");quote(cmd.storage.data());}
  if(cmd.operation==Operation::add||cmd.operation==Operation::grab||cmd.operation==Operation::exploreGrab){append(",\"engine\":");quote(cmd.useRemote?"qbittorrent":"rtorrent");}
  if(cmd.operation==Operation::transfer){append(",\"kind\":");quote(cmd.torrent?"torrent":"job");}
+ if(cmd.automatic&&cmd.keepPackages&&!cmd.switchContent)append(",\"keepPackages\":true");
  if((cmd.storage[0]||!cmd.automatic)&&(cmd.operation==Operation::add||cmd.operation==Operation::grab||cmd.operation==Operation::exploreGrab||cmd.operation==Operation::importRemote))append(cmd.automatic?",\"automatic\":true":",\"automatic\":false");
  if(cmd.switchContent)append(",\"platform\":\"switch\"");
  append("}");if(length<capacity)out[length]=0;return ok;
@@ -193,7 +194,7 @@ void Workflow::openSheet(const Catalog& c) noexcept {
  if((c.storageSupported||op==Operation::transfer)&&!serverPreparation)rows[rowCount++]=Row::storage;
  if(serverPreparation)command.storage=e->storage;
  const bool download=op==Operation::add||op==Operation::grab||op==Operation::exploreGrab||op==Operation::importRemote;
- if(download){command.switchContent=emulationDownload||(e&&e->emulationContent);if(c.storageSupported){rows[rowCount++]=Row::mode;command.automatic=lastAutomatic;}}
+ if(download){command.switchContent=emulationDownload||(e&&e->emulationContent);if(c.storageSupported){rows[rowCount++]=Row::mode;command.automatic=lastAutomatic;command.keepPackages=!command.switchContent&&lastKeepPackages;}}
  if(hasRow(Row::storage)){
   if(download)pickStorage(c,command.storage,lastStorage.data(),{});
   else if(op==Operation::transfer)pickStorage(c,command.storage,{},e?std::string_view(e->storage.data()):std::string_view{});
@@ -207,7 +208,13 @@ void Workflow::change(Row row,bool forward,const Catalog& c) noexcept {
   if(forward&&sourceIndex+1<sourceCount)++sourceIndex;else if(!forward&&sourceIndex)--sourceIndex;
   command.id=sources[sourceIndex].id;targetName=sources[sourceIndex].name;
  }else if(row==Row::engine)command.useRemote=forward&&c.remoteEnabled;
- else if(row==Row::mode)command.automatic=!forward;
+ else if(row==Row::mode){
+  const int count=command.switchContent?2:3;
+  const int current=command.automatic?(command.keepPackages?1:0):count-1;
+  const int next=std::clamp(current+(forward?1:-1),0,count-1);
+  command.automatic=next<count-1;
+  command.keepPackages=!command.switchContent&&next==1;
+ }
  else if(row==Row::archive&&e&&e->archiveCount){
   const int at=archivePosition(c,*e,command.archive);if(at>=0)archiveIndex=static_cast<unsigned>(at);else archiveIndex=0;
   if(at>=0&&forward&&archiveIndex+1<e->archiveCount)++archiveIndex;else if(at>=0&&!forward&&archiveIndex)--archiveIndex;
@@ -247,11 +254,10 @@ bool Workflow::submit(const Catalog& c,bool busy) noexcept {
   if(!storageReady(c,command.storage.data())){std::snprintf(notice.data(),notice.size(),"Connect the selected disk, or choose another one.");return false;}
   if(op==Operation::transfer&&e&&command.storage==e->storage){std::snprintf(notice.data(),notice.size(),"Choose a different disk.");return false;}
  }
- // Magnet display-name decoding and policy belong to the service; tracker URLs are not format hints.
- if(download&&op!=Operation::add&&op!=Operation::importRemote&&!command.useRemote&&packageHint(sourceIndex<sourceCount?std::string_view(sources[sourceIndex].name.data()):std::string_view{})){
-  std::snprintf(notice.data(),notice.size(),"FPKG requires conversion on Server. Choose Server, or another release; local PS5 downloads are not supported.");return false;
+ if(download&&op!=Operation::add&&op!=Operation::importRemote&&command.automatic&&!command.keepPackages&&!command.useRemote&&!command.switchContent&&packageHint(sourceIndex<sourceCount?std::string_view(sources[sourceIndex].name.data()):std::string_view{})){
+  std::snprintf(notice.data(),notice.size(),"Choose Auto: Keep PKG/FPKG, or choose Server to convert to exFAT.");return false;
  }
- if(download){lastStorage=command.storage;lastAutomatic=command.automatic;}
+ if(download){lastStorage=command.storage;lastAutomatic=command.automatic;if(!command.switchContent)lastKeepPackages=command.keepPackages;}
  savedPassword.fill(0);panel=Panel::closed;return true;
 }
 void Workflow::search(std::string_view previous) noexcept {
