@@ -174,7 +174,10 @@ optional exact `package` member name to choose or retry. Update the supplied
 nginx public-route map to allow this authenticated route.
 
 With an updated bridge and manager, **Auto: Keep original PKG/FPKG** transfers
-the original members to the selected PS5 disk when packages are detected.
+the entire original download to the selected PS5 disk when torrent metadata
+lists or announces a package. This includes mixed downloads with folders or
+archives. For other downloads, the PS5 manager prepares supported content for
+Library and keeps any PKG/FPKG files extracted from RAR in their original format.
 **Download only** transfers the original PS5 torrent files, including archives,
 packages and ancillary files. The bridge keeps the server's seeding copy.
 Existing download-only records retain their original policy.

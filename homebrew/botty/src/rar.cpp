@@ -78,9 +78,9 @@ struct Archive {
   }
   ~Archive(){if(handle) RARCloseArchive(handle);}
 };
-void checkHeader(const RARHeaderDataEx& header) {
+void checkHeader(const RARHeaderDataEx& header,bool keepPackages) {
   safeRelative(nameOf(header));
-  if(packageName(nameOf(header)))throw std::runtime_error(packagePolicyMessage());
+  if(!keepPackages&&packageName(nameOf(header)))throw std::runtime_error(packagePolicyMessage());
   if (header.RedirType || (header.HostOS==3 && (header.FileAttr&0170000)==0120000)) throw std::runtime_error("Archive links are rejected");
 }
 void checkCode(int code, const Context& context) {
@@ -88,7 +88,7 @@ void checkCode(int code, const Context& context) {
   if(code!=ERAR_SUCCESS) throw std::runtime_error(context.error.empty()?"RAR extraction failed (code "+std::to_string(code)+"). Check all volumes, CRC and password.":context.error);
 }
 }
-void extractRar(const fs::path& archive, const fs::path& destination, Reporter report, const std::string& password, std::function<bool()> cancelled, unsigned workers, bool resume, const std::set<fs::path>& volumes) {
+void extractRar(const fs::path& archive, const fs::path& destination, Reporter report, const std::string& password, std::function<bool()> cancelled, unsigned workers, bool resume, const std::set<fs::path>& volumes,bool keepPackages) {
   Context context;context.volumes=volumes;context.parent=fs::canonical(archive.parent_path()); context.password=password; context.report=report; context.cancelled=std::move(cancelled);
   context.progress.phase="Checking archive headers";context.report(context.progress);
   std::set<std::string> names; size_t entries=0;
@@ -101,7 +101,7 @@ void extractRar(const fs::path& archive, const fs::path& destination, Reporter r
       checkCode(ERAR_SUCCESS,context);
       RARHeaderDataEx header{}; int code=RARReadHeaderEx(source.handle,&header);
       if(code==ERAR_END_ARCHIVE)break;
-      checkCode(code,context); checkHeader(header);
+      checkCode(code,context); checkHeader(header,keepPackages);
       const uint64_t memberSize=(uint64_t(header.UnpSizeHigh)<<32)|header.UnpSize;
       if(header.Flags&RHDF_SPLITBEFORE) {
         if(members.empty())throw std::runtime_error("Missing first archive volume");
@@ -202,7 +202,7 @@ void extractRar(const fs::path& archive, const fs::path& destination, Reporter r
     checkCode(ERAR_SUCCESS,context);
     RARHeaderDataEx header{};int code=RARReadHeaderEx(source.handle,&header);
     if(code==ERAR_END_ARCHIVE)break;
-    checkCode(code,context);checkHeader(header);
+    checkCode(code,context);checkHeader(header,keepPackages);
     const auto name=nameOf(header);
     if(header.Flags&RHDF_SPLITBEFORE){
       // LIST hides continuation headers; EXTRACT exposes them when skipping a

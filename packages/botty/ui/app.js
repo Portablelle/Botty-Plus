@@ -17,7 +17,7 @@ function closeModal(){$('modal').hidden=true;modalAction=null;if(lastFocus&&last
 $('cancel').onclick=closeModal;$('confirm').onclick=()=>{if(performance.now()-modalOpened<250)return;const fn=modalAction,value=$('field').value;closeModal();if(fn)fn(value);};
 function chooseStorage(current,workflow,next){
  const adding=['download','import'].includes(workflow),transfer=workflow==='transfer',engineChoice=workflow==='download';
- modal(adding?'Where should this game go?':'Choose destination storage',adding?'Choose a storage disk and what to do after downloading. Converting PKG/FPKG to exFAT requires the dedicated server.':'Existing files are never overwritten.','Continue',()=>{
+ modal(adding?'Where should this game go?':'Choose destination storage',adding?'Keep original PKG/FPKG preserves the full torrent when its metadata lists or announces a package. Packages found inside a RAR keep their format. Package conversion to exFAT requires Server.':'Existing files are never overwritten.','Continue',()=>{
   const choice={storage:$('storage-choice').value};
   if(adding){const mode=$('process-choice').value;choice.automatic=mode!=='download';choice.keepPackages=mode==='keep-packages';}
   if(engineChoice)choice.engine=$('engine-choice').value;

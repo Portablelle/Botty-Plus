@@ -5,8 +5,11 @@ Server), a destination disk and three choices under **After download**.
 
 - **Auto: Convert PKG/FPKG to exFAT** prepares content for Library and uses the
   dedicated server to convert packages.
-- **Auto: Keep original PKG/FPKG** preserves packages on the selected PS5 disk
-  and prepares other recognized formats for Library.
+- **Auto: Keep original PKG/FPKG** keeps the entire download on the selected PS5
+  disk when the torrent metadata lists or announces a package, including mixed
+  releases with folders or archives. Otherwise, Botty prepares supported
+  downloads for Library. Packages discovered inside a RAR are extracted in their
+  original format. A supported game in that archive can still go to Library.
 - **Download only** keeps the original download on the selected PS5 disk.
 
 Preparation does not imply recompression. Its output goes directly onto the
@@ -97,8 +100,10 @@ The existing native Manrope/tokens and controller sheet layout are retained.
 Local FPKG downloads can use torrent files or magnets. Botty checks torrent
 metadata for package members once it becomes available. **Download only** also
 keeps archives whose torrent metadata gives no indication that they contain
-packages. During PS5 preparation, Botty checks archive headers before extracting
-and stops if it finds raw packages. Server conversion requires a standalone
+packages. During PS5 preparation, Botty checks archive headers before
+extracting. Auto keep mode saves packages from an archive without converting
+them. If the archive only contains packages, the verified extraction stays on
+the selected disk outside Library. Server conversion requires a standalone
 package member. Encrypted archives require a password and manual preparation.
 No automatic backport removal, firmware choice, DLC installation, source cleanup,
 or deployment is included. Console runtime acceptance is separate from host tests.

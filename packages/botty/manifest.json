@@ -8,8 +8,8 @@
   "files": [
     {
       "path": "botty-manager.elf",
-      "size": 16538424,
-      "sha256": "9d7bed093ee3805c7b8fde7ae9336ff38de86d48af04c44fa716e097f7f0472e"
+      "size": 16538040,
+      "sha256": "3baa26c5710a590100aaa47d749b17acbac3a320e2af00114842480b745ab7a4"
     },
     {
       "path": "icon0.png",
@@ -23,8 +23,8 @@
     },
     {
       "path": "ui/app.js",
-      "size": 24228,
-      "sha256": "8f7d9b4e48118c6006e40d4f043f92ccd4328814fd62c6f84a0da08fc9d431d9"
+      "size": 24302,
+      "sha256": "e15bf35d403385b915769de459796b1fca806ce38120edd009c6ef354ce1cb6b"
     },
     {
       "path": "ui/style.css",

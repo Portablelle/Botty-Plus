@@ -199,11 +199,15 @@ with tempfile.TemporaryDirectory() as tmp:
         source = Path(rows[choice_hash][0]['save_path'])
         source.mkdir()
         (source / 'Game.FPKG').write_bytes(b'original package')
-        rows[choice_hash][1][:] = [{'name': 'Game.FPKG', 'size': 16, 'index': 0}]
+        shutil.copytree(sources / 'app', source / 'mixed-app')
+        members = ('Game.FPKG', 'mixed-app/eboot.bin', 'mixed-app/sce_sys/param.json')
+        rows[choice_hash][1][:] = [{'name': name, 'size': (source / name).stat().st_size, 'index': index}
+                                   for index, name in enumerate(members)]
         paused[choice_hash] = False
         wait(lambda: json.loads(package_task.read_text())['status'] == 'download-only')
         state = api('/api/state')
-        assert (data / 'downloads/complete' / choice_hash / 'Game.FPKG').read_bytes() == b'original package'
+        for name in members:
+            assert (data / 'downloads/complete' / choice_hash / name).read_bytes() == (source / name).read_bytes()
         assert not any(j.get('torrentId') == remote_choice for j in state['jobs'])
         api('/api/torrent', {'id': remote_choice, 'action': 'remove-data', 'confirmed': True})
         assert (source / 'Game.FPKG').read_bytes() == b'original package'

@@ -236,7 +236,13 @@ void recoverJobs() {
           const auto disk=storage.get(job.value("storage","internal"),false);
           const auto final=disk.extracted/id;
           if(fs::is_directory(final)&&!fs::is_symlink(fs::symlink_status(final))){
-            const auto content=classify(final);if(content.value("kind","")!="unsupported"){job["content"]=content;job["status"]="ready";job["error"]="";job["phase"]="Prepared output recovered; waiting for Library publication";job["automatic"]=wasAutomatic;}
+            const auto content=classify(final,job.value("keepPackages",false));
+            const bool retained=content.value("retainedPackages",false);
+            if(retained||content.value("kind","")!="unsupported"){
+              job["content"]=content;job["status"]="ready";job["error"]="";
+              job["phase"]=retained?"Extracted PKG/FPKG files kept":"Prepared output recovered; waiting for Library publication";
+              job["automatic"]=wasAutomatic&&!retained;
+            }
           }
         }catch(...){}
         writeJson(entry.path(),job);
@@ -258,8 +264,10 @@ struct PreparationBusy:std::runtime_error {using std::runtime_error::runtime_err
 struct PreparationPlan {
   enum class Kind { rar, loose };
   Kind kind;fs::path source;std::string password;
+  bool keepPackages=false;
   bool loose()const{return kind==Kind::loose;}
 };
+fs::path automaticTaskPath(const std::string& hash,int id,bool isRemote){return paths.root/"automatic"/(isRemote?"remote-"+std::to_string(id)+".json":hash+".json");}
 void requirePreparationAdmission(){
   if(retiring)throw PreparationBusy("Botty is shutting down");
   try{nativeUpdater->requireAdmission();compressor.requireIdle();requireLibraryIdle();}catch(const std::runtime_error& e){throw PreparationBusy(e.what());}
@@ -326,6 +334,12 @@ json startExtraction(const json& request, bool automatic=false) {
     std::smatch part;if(std::regex_search(name,part,std::regex("\\.part([0-9]+)\\.rar$",std::regex::icase))&&std::stoul(part[1])!=1)throw std::runtime_error("Select part1.rar, not a continuation volume");
     plan.source=containedExisting(sourcePaths.complete,sourcePaths.complete/safeRelative(name));
     if(!fs::is_regular_file(plan.source))throw std::runtime_error("Archive is not a regular file");
+    try {
+      const auto hash=torrent.at("hashString").get<std::string>();
+      const auto task=json::parse(readText(automaticTaskPath(hash,id,torrent.value("remote",false)),16384));
+      plan.keepPackages=task.at("hash")==hash&&task.value("torrentId",id)==id
+        &&task.value("platform","ps5")=="ps5"&&task.value("keepPackages",false);
+    }catch(...){/* A manual download without an automatic task uses standard preparation. */}
   }
   // Check duplicate active or completed jobs; archives are never deleted by extraction.
   for(const auto& job:jobs)if(job.value("hash","")==torrent.at("hashString") && job.value("archive","")==name &&
@@ -344,7 +358,7 @@ json startExtraction(const json& request, bool automatic=false) {
     if(old.value("storage","internal")!=targetStorage)throw std::runtime_error("Resume on the original disk, or remove the partial extraction first");
     containedExisting(oldPaths.extracted,stage);if(plan.loose())throw std::runtime_error("Remove the interrupted preparation before trying again; downloads are kept");job=old;resuming=true;
   }
-  job["torrentId"]=id;job["status"]="extracting";job["phase"]=resuming?"Verifying existing files for resume":"Starting";
+  job["torrentId"]=id;job["keepPackages"]=plan.keepPackages;job["status"]="extracting";job["phase"]=resuming?"Verifying existing files for resume":"Starting";
   job["bytes"]=0;job["total"]=0;job["error"]="";job["extractionRate"]=0;job["eta"]=-1;
   return startPreparationWorker(job,
     [plan,resuming,sourceStorage,targetStorage,sourcePaths,selectedPaths,torrent](json& job,const Reporter& progress){
@@ -364,9 +378,12 @@ json startExtraction(const json& request, bool automatic=false) {
             publishExclusive(stage,final);
           }
         }
-        else extractRar(plan.source,stage,report,plan.password,[]{return cancelExtraction.load();},0,resuming);
+        else extractRar(plan.source,stage,report,plan.password,[]{return cancelExtraction.load();},0,resuming,{},plan.keepPackages);
         if(cancelExtraction||retiring)throw std::runtime_error("Preparation cancelled");
-        check();if(!plan.loose())fs::rename(stage,final);job["content"]=classify(final);job["status"]="ready";job["phase"]="Extraction verified";
+        check();if(!plan.loose())fs::rename(stage,final);job["content"]=classify(final,plan.keepPackages);job["status"]="ready";job["phase"]="Extraction verified";
+        if(job["content"].value("retainedPackages",false)){
+          job["automatic"]=false;job["phase"]="Extracted PKG/FPKG files kept";return;
+        }
         if(job.value("automatic",false)||plan.loose()){
           if(cancelExtraction||retiring)throw std::runtime_error("Preparation cancelled");
           publishJob(job);
@@ -534,8 +551,7 @@ json importEmulation(const json& body) {
  const auto kind=body.value("kind",std::string("auto"));if(kind!="auto")throw std::runtime_error("Switch content type is detected automatically; refresh the client and choose Analyze and import");
  return switchPreparation.start({{"entry",body.at("id")}},true);
 }
-// Only explicitly requested Prowlarr downloads enter this durable queue.
-fs::path automaticTaskPath(const std::string& hash,int id,bool isRemote){return paths.root/"automatic"/(isRemote?"remote-"+std::to_string(id)+".json":hash+".json");}
+// Only explicitly requested downloads enter this durable queue.
 json queueDownload(const std::string& method,const json& arguments,const std::string& selected="internal",bool automatic=true,const std::string& engine="rtorrent",const std::string& platform="ps5",bool keepPackages=false){
   if(platform!="ps5"&&platform!="switch")throw std::runtime_error("Choose PS5 or Switch preparation");
   std::lock_guard<std::mutex> guard(lock);if(transferring||retiring)throw std::runtime_error("Wait for the storage transfer to finish");

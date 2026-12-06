@@ -1122,7 +1122,7 @@ void drawSheet(Canvas& c) noexcept {
         }else if(row==Row::mode){
             std::snprintf(label,sizeof(label),"After download");
             std::snprintf(value,sizeof(value),"%s",workflow.command.automatic?workflow.command.switchContent?"Verify and import into Emulation":workflow.command.keepPackages?"Auto: Keep PKG/FPKG":"Auto: Convert PKG/FPKG to exFAT":"Keep the download only");
-            std::snprintf(sub,sizeof(sub),"%s",workflow.command.automatic?(workflow.command.switchContent?"Extract archives, identify game / update / DLC, then import":workflow.command.keepPackages?"Keep packages as-is. Prepare other formats for Library.":"Prepare for Library. Package conversion uses Server."):"Keep the original files on the selected disk");
+            std::snprintf(sub,sizeof(sub),"%s",workflow.command.automatic?(workflow.command.switchContent?"Extract archives, identify game / update / DLC, then import":workflow.command.keepPackages?"Keep PKG/FPKG files in their original format.":"Prepare for Library. Package conversion uses Server."):"Keep the original files on the selected disk");
             count=workflow.command.switchContent?2:3;index=workflow.command.automatic?(workflow.command.keepPackages?1:0):count-1;showArrows=true;
         }else if(row==Row::archive){
             std::snprintf(label,sizeof(label),"%s",target&&target->remotePreparation?"Server package":"Archive");

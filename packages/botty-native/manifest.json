@@ -53,8 +53,8 @@
     },
     {
       "path": "eboot.bin",
-      "size": 33262844,
-      "sha256": "59182a33f5ce539ea3b57a935e8cd7607a5828dc6e12e84a5a02fa126846ada6"
+      "size": 33262812,
+      "sha256": "920bf02664c9403fc43a1a1bc24f1ce10fba469236d23cd70db036a99f5d94ac"
     },
     {
       "path": "emulation/botty-engine.json",
