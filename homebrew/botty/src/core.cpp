@@ -188,7 +188,7 @@ std::string randomId() {
 namespace {
 json classifyMembers(const fs::path& root,const std::vector<fs::path>& members,bool keepPackages=false) {
   std::vector<json> candidates;
-  bool hasPackage=false;
+  std::vector<fs::path> packages;
   for(const auto& relative:members) {
     const auto path=containedExisting(root,root/relative);
     if(!fs::is_regular_file(path))throw std::runtime_error("Content is not a regular file");
@@ -198,7 +198,7 @@ json classifyMembers(const fs::path& root,const std::vector<fs::path>& members,b
       if(std::regex_match(title,std::regex("PPSA[0-9]{5}"))&&std::find(members.begin(),members.end(),(path.parent_path().parent_path()/"eboot.bin").lexically_relative(root))!=members.end())candidates.push_back({{"kind","folder"},{"source",path.parent_path().parent_path().lexically_relative(root).string()},{"destination",title+"-app"},{"titleId",title}});
     } else {
       const auto ext=asciiLower(path.extension().string());
-      hasPackage|=ext==".pkg"||ext==".fpkg";
+      if(keepPackages&&(ext==".pkg"||ext==".fpkg"))packages.push_back(relative);
       if(ext!=".exfat"&&ext!=".ffpkg"&&ext!=".ffpfs"&&ext!=".ffpfsc")continue;
       std::ifstream file(path,std::ios::binary);unsigned char h[64]{};file.read(reinterpret_cast<char*>(h),sizeof h);const auto read=file.gcount();
       const auto le=[&](unsigned at,unsigned n){uint64_t value=0;for(unsigned i=0;i<n;++i)value|=uint64_t(h[at+i])<<(8*i);return value;};
@@ -208,10 +208,21 @@ json classifyMembers(const fs::path& root,const std::vector<fs::path>& members,b
       if(recognized)candidates.push_back({{"kind",ext==".exfat"?"exfat":"image"},{"format",ext.substr(1)},{"source",relative.string()},{"destination",path.filename().string()}});
     }
   }
-  if(candidates.empty()&&keepPackages&&hasPackage)
+  if(candidates.empty()&&!packages.empty())
     return {{"kind","unsupported"},{"retainedPackages",true},{"reason","PKG/FPKG files kept for manual installation"}};
   if(candidates.size()!=1)return {{"kind","unsupported"},{"reason",candidates.empty()?"No standalone PS5 folder (param.json + eboot.bin) or supported image found. PKG/FPKG requires conversion on Server.":"Multiple games or images found. Choose one source before preparing."}};
-  return candidates.front();
+  auto content=std::move(candidates.front());
+  const fs::path source=content.at("source").get<std::string>();
+  const bool allMovedWithGame=content.at("kind")=="folder"&&std::all_of(packages.begin(),packages.end(),[&](const auto& file){
+    if(source.empty()||source==".")return true;
+    const auto relative=file.lexically_relative(source);
+    return !relative.empty()&&*relative.begin()!="..";
+  });
+  if(!packages.empty()&&!allMovedWithGame){
+    content["retainedPackages"]=true;
+    content["reason"]="Move the separate PKG/FPKG files out of the extraction folder before adding the game to Library.";
+  }
+  return content;
 }
 }
 json classify(const fs::path& root,bool keepPackages) {
@@ -271,8 +282,8 @@ json movePrepared(const Paths& paths, json job, const Paths* destination, const 
   const std::string id = job.at("id");
   if (!std::regex_match(id,std::regex("[a-f0-9]{32}"))) throw std::runtime_error("Invalid job ID");
   const auto root = containedExisting(paths.extracted, paths.extracted/id);
-  const json content = classify(root); // Never trust a stale client-provided source/destination.
-  if (content.value("kind", "") == "unsupported") throw std::runtime_error(content.at("reason"));
+  const json content = classify(root,job.value("keepPackages",false)); // Never trust a stale client-provided source/destination.
+  if (content.value("kind", "") == "unsupported"||content.value("retainedPackages",false)) throw std::runtime_error(content.at("reason"));
   const std::string relative = content.at("source");
   const auto source = relative.empty() || relative == "." ? root : containedExisting(root, root/safeRelative(relative));
   const auto name = safeRelative(content.at("destination").get<std::string>());

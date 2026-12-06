@@ -81,6 +81,23 @@ with tempfile.TemporaryDirectory(prefix='botty-storage-http-') as tmp:
   raw_job=next(j for j in raw_state['jobs'] if j.get('torrentId')==raw_id)
   assert raw_job['content']['retainedPackages'] and not raw_job['automatic'] and not raw_job['error']
   assert (usb/'botty/extracted'/raw_job['id']/'original.fpkg').read_bytes()==b'package only' and raw.exists()
+  mixed_hash='7'*40
+  mixed_id=request('/api/torrent',dict(action='add',magnet='magnet:?xt=urn:btih:'+mixed_hash,
+                                      storage=external,automatic=True,keepPackages=True))['torrent-added']['id']
+  mixed=usb/'botty/downloads/complete/mixed.rar'
+  single(mixed,[('Game/sce_sys/param.json',b'{"titleId":"PPSA12349"}'),('Game/eboot.bin',b'game'),('update.pkg',b'companion')]);n=mixed.stat().st_size
+  next(t for t in entries if t['hashString']==mixed_hash).update(name=mixed.name,status=6,leftUntilDone=0,totalSize=n,
+                                                                   files=[dict(name=mixed.name,length=n,bytesCompleted=n)])
+  mixed_state=until(lambda s:any(j.get('torrentId')==mixed_id and j['status']=='ready' for j in s['jobs']))
+  mixed_job=next(j for j in mixed_state['jobs'] if j.get('torrentId')==mixed_id)
+  kept=usb/'botty/extracted'/mixed_job['id']
+  assert mixed_job['content']['retainedPackages'] and not mixed_job['automatic'] and str(kept) in mixed_job['phase']
+  assert not (usb/'homebrew/PPSA12349-app').exists() and (kept/'update.pkg').read_bytes()==b'companion'
+  request('/api/move',dict(id=mixed_job['id']),400)
+  kept_package=usb/'update.pkg'
+  (kept/'update.pkg').rename(kept_package)
+  assert request('/api/move',dict(id=mixed_job['id']))['status']=='moved'
+  assert kept_package.read_bytes()==b'companion' and mixed.exists()
   transfer(dict(kind='torrent',id=1,storage=external));assert not (complete/'app.rar').exists();assert (usb/'botty/downloads/complete/app.rar').read_bytes()==(fixtures/'app.rar').read_bytes();assert entries[0]['status']==0
   # Extract directly to external; then relocate verified extraction back and forth.
   job=request('/api/extract',dict(id=1,archive='app.rar',storage=external),202)

@@ -10,6 +10,9 @@ Server), a destination disk and three choices under **After download**.
   releases with folders or archives. Otherwise, Botty prepares supported
   downloads for Library. Packages discovered inside a RAR are extracted in their
   original format. A supported game in that archive can still go to Library.
+  If packages sit outside the game's folder, Activity shows the retained
+  extraction path. Move those packages out of the extraction before publishing
+  the game.
 - **Download only** keeps the original download on the selected PS5 disk.
 
 Preparation does not imply recompression. Its output goes directly onto the

@@ -37,7 +37,7 @@
 #include <net/if.h>
 using namespace botty;
 #ifndef BOTTY_UI
-#define BOTTY_UI "/data/botty/manager/1.10.9/ui"
+#define BOTTY_UI "/data/botty/manager/1.10.10/ui"
 #endif
 #ifdef __PS5__
 // Run before C++ globals so loader/initialization failures leave a useful boundary.
@@ -240,7 +240,7 @@ void recoverJobs() {
             const bool retained=content.value("retainedPackages",false);
             if(retained||content.value("kind","")!="unsupported"){
               job["content"]=content;job["status"]="ready";job["error"]="";
-              job["phase"]=retained?"Extracted PKG/FPKG files kept":"Prepared output recovered; waiting for Library publication";
+              job["phase"]=retained?"PKG/FPKG files kept in "+final.string():"Prepared output recovered; waiting for Library publication";
               job["automatic"]=wasAutomatic&&!retained;
             }
           }
@@ -382,7 +382,7 @@ json startExtraction(const json& request, bool automatic=false) {
         if(cancelExtraction||retiring)throw std::runtime_error("Preparation cancelled");
         check();if(!plan.loose())fs::rename(stage,final);job["content"]=classify(final,plan.keepPackages);job["status"]="ready";job["phase"]="Extraction verified";
         if(job["content"].value("retainedPackages",false)){
-          job["automatic"]=false;job["phase"]="Extracted PKG/FPKG files kept";return;
+          job["automatic"]=false;job["phase"]="PKG/FPKG files kept in "+final.string();return;
         }
         if(job.value("automatic",false)||plan.loose()){
           if(cancelExtraction||retiring)throw std::runtime_error("Preparation cancelled");
@@ -808,7 +808,7 @@ int main(int argc,char** argv) {
     storage.init(paths,testMounts);storage.list();
     token=randomId();recoverJobs();compressor.init(paths,compressorPort,&storage,shadowPort);
     if(fs::exists(paths.root/"transfer.json")){transferState=json::parse(readText(paths.root/"transfer.json"));if(transferState.value("status","")=="running"||transferState.value("status","")=="uncertain"){transferState["status"]="uncertain";transferState["error"]="Interrupted file operation. Check retained files and the ShadowMount job before retrying.";transferring=true;auto& monitor=transferState.value("kind","")=="deletion"?operations:transfers;monitor.start(transferState.value("id",std::string("interrupted")),"Interrupted file operation",transferState.value("kind","")=="deletion"?"deletion":"transfer");monitor.progress(transferState);monitor.finish(false,transferState.at("error"));}}
-    writeJson(paths.root/"manager-process.json",{{"pid",getpid()},{"version","1.10.9"}});
+    writeJson(paths.root/"manager-process.json",{{"pid",getpid()},{"version","1.10.10"}});
     NativeTransaction::Config nativeConfig;
 #ifndef __PS5__
     nativeConfig.nativeRoot=paths.root/"native-test/PPSA99071";
@@ -818,7 +818,7 @@ int main(int argc,char** argv) {
     nativeTransaction=std::make_unique<NativeTransaction>(nativeConfig);
     InstallationUpdater::Config updaterConfig;
     updaterConfig.root=paths.root;
-    updaterConfig.managerVersion="1.10.9";
+    updaterConfig.managerVersion="1.10.10";
     updaterConfig.download=[](const std::string& file,size_t limit,const std::atomic<bool>& cancelled){return nativeDownload(file,limit,fs::path(uiDir).parent_path()/"cacert.pem",&cancelled);};
     updaterConfig.inspect=[]{installationAwaitHttpReady(httpReady,retiring);static Rtorrent engine(paths,rpcPort);return inspectInstallation(paths.root,engine);};
     updaterConfig.owns= [](const json& handoff){return installationHandoffOwned(paths.root,handoff,installationBootId());};
@@ -876,10 +876,10 @@ int main(int argc,char** argv) {
     });
     // Installed native clients require the original flat health contract.
     // Rest-mode details remain available in /api/rest-mode and /api/state.
-    server.Get("/health",[](const auto&,auto& res){reply(res,{{"app","Botty"},{"version","1.10.9"},{"titleId","BTTY00001"},{"apiVersion",1}});});
+    server.Get("/health",[](const auto&,auto& res){reply(res,{{"app","Botty"},{"version","1.10.10"},{"titleId","BTTY00001"},{"apiVersion",1}});});
     server.Get("/api/installation/status",[](const auto&,auto& res){
       const auto update=nativeUpdater->state();
-      reply(res,{{"app","Botty"},{"version","1.10.9"},{"titleId","BTTY00001"},{"apiVersion",1},{"updaterVersion","1.0.0"},{"pid",getpid()},{"updateQueued",nativeUpdater->requested()},{"updateTransaction",update.value("transaction","")},{"updaterThreadFinished",nativeUpdater->finished()}});
+      reply(res,{{"app","Botty"},{"version","1.10.10"},{"titleId","BTTY00001"},{"apiVersion",1},{"updaterVersion","1.0.0"},{"pid",getpid()},{"updateQueued",nativeUpdater->requested()},{"updateTransaction",update.value("transaction","")},{"updaterThreadFinished",nativeUpdater->finished()}});
     });
     server.Post("/api/installation/retire",[&](const auto& req,auto& res){
       const auto body=json::parse(req.body);
