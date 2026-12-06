@@ -93,8 +93,13 @@ with tempfile.TemporaryDirectory(prefix='botty-storage-http-') as tmp:
   kept=usb/'botty/extracted'/mixed_job['id']
   assert mixed_job['content']['retainedPackages'] and not mixed_job['automatic'] and str(kept) in mixed_job['phase']
   assert not (usb/'homebrew/PPSA12349-app').exists() and (kept/'update.pkg').read_bytes()==b'companion'
+  moved_state=transfer(dict(kind='job',id=mixed_job['id'],storage='internal'))
+  moved_job=next(j for j in moved_state['jobs'] if j['id']==mixed_job['id'])
+  assert not kept.exists() and str(kept) not in moved_job['phase']
+  kept=root/'extracted'/mixed_job['id']
+  assert str(kept) in moved_job['phase'] and (kept/'update.pkg').read_bytes()==b'companion'
   request('/api/move',dict(id=mixed_job['id']),400)
-  kept_package=usb/'update.pkg'
+  kept_package=root/'update.pkg'
   (kept/'update.pkg').rename(kept_package)
   assert request('/api/move',dict(id=mixed_job['id']))['status']=='moved'
   assert kept_package.read_bytes()==b'companion' and mixed.exists()

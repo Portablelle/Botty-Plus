@@ -240,7 +240,7 @@ void recoverJobs() {
             const bool retained=content.value("retainedPackages",false);
             if(retained||content.value("kind","")!="unsupported"){
               job["content"]=content;job["status"]="ready";job["error"]="";
-              job["phase"]=retained?"PKG/FPKG files kept in "+final.string():"Prepared output recovered; waiting for Library publication";
+              job["phase"]=retained?"Extracted PKG/FPKG files kept":"Prepared output recovered; waiting for Library publication";
               job["automatic"]=wasAutomatic&&!retained;
             }
           }
@@ -382,7 +382,7 @@ json startExtraction(const json& request, bool automatic=false) {
         if(cancelExtraction||retiring)throw std::runtime_error("Preparation cancelled");
         check();if(!plan.loose())fs::rename(stage,final);job["content"]=classify(final,plan.keepPackages);job["status"]="ready";job["phase"]="Extraction verified";
         if(job["content"].value("retainedPackages",false)){
-          job["automatic"]=false;job["phase"]="PKG/FPKG files kept in "+final.string();return;
+          job["automatic"]=false;job["phase"]="Extracted PKG/FPKG files kept";return;
         }
         if(job.value("automatic",false)||plan.loose()){
           if(cancelExtraction||retiring)throw std::runtime_error("Preparation cancelled");
@@ -949,6 +949,13 @@ int main(int argc,char** argv) {
       result["compression"]=compressor.state();
       result["nativeUpdate"]=nativeUpdater->state();
       for(auto& job:result["jobs"]){const auto c=compressor.game(job.value("id",""));job["compression"]=c;if(c.value("status","")=="ready"){job["destination"]=c.at("output");job["storage"]=c.value("storage","internal");job["content"]["kind"]="compressed";}}
+      for(auto& job:result["jobs"]){
+        if(job.value("status","")!="ready"||!job.value("content",json::object()).value("retainedPackages",false))continue;
+        try{
+          const auto disk=storage.get(job.value("storage",std::string("internal")),false);
+          job["phase"]="PKG/FPKG files kept in "+(disk.extracted/job.at("id").get<std::string>()).string();
+        }catch(const std::exception&){job["phase"]="Connect the disk containing the retained PKG/FPKG files";}
+      }
       result["catalogArtworkSupported"]=true;
       std::set<std::string> owned;
       for(const auto& item:result["torrents"])if(!item.value("remoteCandidate",false))owned.insert(Search::gameKey(item.value("name","")));
